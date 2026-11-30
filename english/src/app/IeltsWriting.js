@@ -22,6 +22,25 @@ const POLL_MAX_MS = 4000;
 const MAX_POLL_TRANSIENT_ERRORS = 4;
 const UPLOAD_EXPIRED_RE = /hết hạn|không tồn tại|tải lên lại|expired|not found/i;
 
+const buildProgressSteps = (progress) => {
+  if (!progress?.phase) return [];
+  const stepKeys = ["uploadTask"];
+  if (progress.hasNewVocabUpload) stepKeys.push("uploadVocab");
+  stepKeys.push("submitJob");
+  stepKeys.push(progress.dedupComplete ? "checkResult" : "generateGuide");
+
+  if (progress.phase === "complete") {
+    return stepKeys.map((key) => ({ key, state: "completed" }));
+  }
+
+  const activeIdx = stepKeys.indexOf(progress.phase);
+  if (activeIdx === -1) return [];
+  return stepKeys.map((key, idx) => ({
+    key,
+    state: idx < activeIdx ? "completed" : idx === activeIdx ? (progress.failed ? "failed" : "running") : "waiting",
+  }));
+};
+
 const normalizeFormatPresets = (list) => {
   if (!Array.isArray(list)) return [];
   const seen = new Set();
@@ -135,7 +154,7 @@ export default function IeltsWriting({ onGuideChange }) {
   const [prefsSaveStatus, setPrefsSaveStatus] = useState(null);
   const [prefsSaveError, setPrefsSaveError] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [submitPhase, setSubmitPhase] = useState(null);
+  const [jobProgress, setJobProgress] = useState(null);
   const [error, setError] = useState(null);
   const [guide, setGuide] = useState(null);
   const [activeSection, setActiveSection] = useState("brief");
@@ -464,7 +483,7 @@ export default function IeltsWriting({ onGuideChange }) {
     const controller = new AbortController();
     abortRef.current = controller;
     setLoading(false);
-    setSubmitPhase(null);
+    setJobProgress(null);
     setGuide(null);
     setError(null);
 
@@ -517,7 +536,7 @@ export default function IeltsWriting({ onGuideChange }) {
     abortRef.current?.abort();
     abortRef.current = null;
     setLoading(false);
-    setSubmitPhase(null);
+    setJobProgress(null);
     setGuide(null);
     setError(null);
   };
@@ -583,9 +602,25 @@ export default function IeltsWriting({ onGuideChange }) {
     const activeFile = file;
     const activeVocabFile = vocabEnabled ? vocabFile : null;
     const activeSavedVocabId = vocabEnabled && !activeVocabFile && !removeSavedVocabImage ? savedVocabImageId : null;
+    const hasNewVocabUpload = Boolean(activeVocabFile);
+    const updateProgress = (phase, extra = {}) => {
+      setJobProgress((prev) => ({
+        phase,
+        hasNewVocabUpload,
+        dedupComplete: extra.dedupComplete ?? prev?.dedupComplete ?? false,
+        reconnecting: extra.reconnecting ?? false,
+        failed: extra.failed ?? false,
+      }));
+    };
 
     setLoading(true);
-    setSubmitPhase("uploading");
+    setJobProgress({
+      phase: "uploadTask",
+      hasNewVocabUpload,
+      dedupComplete: false,
+      reconnecting: false,
+      failed: false,
+    });
     setError(null);
     setGuide(null);
 
@@ -595,6 +630,7 @@ export default function IeltsWriting({ onGuideChange }) {
 
       let resolvedVocabImageId = activeSavedVocabId;
       if (activeVocabFile) {
+        updateProgress("uploadVocab");
         resolvedVocabImageId = await ensureUploadedImage(
           activeVocabFile,
           "vocabulary",
@@ -623,7 +659,7 @@ export default function IeltsWriting({ onGuideChange }) {
         if (trimmedFormat) payload.format = trimmedFormat;
       }
 
-      setSubmitPhase("generating");
+      updateProgress("submitJob");
       const res = await fetch("/api/ielts-writing", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -662,6 +698,9 @@ export default function IeltsWriting({ onGuideChange }) {
       }
 
       const jobId = data.jobId;
+      const dedupComplete = data.status === "complete";
+      const pollPhase = dedupComplete ? "checkResult" : "generateGuide";
+      updateProgress(pollPhase, { dedupComplete });
       const deadline = Date.now() + POLL_TIMEOUT_MS;
       let pollDelay = POLL_INITIAL_MS;
       let transientFailures = 0;
@@ -698,6 +737,7 @@ export default function IeltsWriting({ onGuideChange }) {
               )
             );
           }
+          updateProgress(pollPhase, { dedupComplete, reconnecting: true });
           pollDelay = Math.min(POLL_MAX_MS, Math.round(pollDelay * 1.5));
           continue;
         }
@@ -707,6 +747,7 @@ export default function IeltsWriting({ onGuideChange }) {
         if (!pollRes.ok) {
           if (pollRes.status >= 500 && transientFailures + 1 < MAX_POLL_TRANSIENT_ERRORS) {
             transientFailures += 1;
+            updateProgress(pollPhase, { dedupComplete, reconnecting: true });
             pollDelay = Math.min(POLL_MAX_MS, Math.round(pollDelay * 1.5));
             continue;
           }
@@ -718,6 +759,7 @@ export default function IeltsWriting({ onGuideChange }) {
 
         transientFailures = 0;
         if (pollData?.status === "complete" && pollData?.guide) {
+          updateProgress("complete", { dedupComplete });
           setGuide(pollData.guide);
           return;
         }
@@ -732,10 +774,12 @@ export default function IeltsWriting({ onGuideChange }) {
             vtext("Phản hồi trạng thái không hợp lệ. Vui lòng thử lại.", "Unexpected status response. Please try again.")
           );
         }
+        updateProgress(pollPhase, { dedupComplete, reconnecting: false });
         pollDelay = Math.min(POLL_MAX_MS, Math.round(pollDelay * 1.25));
       }
     } catch (err) {
       if (err?.name === "AbortError" || seq !== requestSeq.current) return;
+      setJobProgress((prev) => (prev ? { ...prev, reconnecting: false, failed: true } : null));
       setError(
         err?.message ||
           vtext("Không tạo được hướng dẫn IELTS lúc này. Vui lòng thử lại.", "Could not generate IELTS guide right now. Please try again.")
@@ -743,7 +787,6 @@ export default function IeltsWriting({ onGuideChange }) {
     } finally {
       if (seq === requestSeq.current) {
         setLoading(false);
-        setSubmitPhase(null);
       }
       if (abortRef.current === controller) abortRef.current = null;
     }
@@ -1256,19 +1299,101 @@ export default function IeltsWriting({ onGuideChange }) {
               className="min-h-11 w-full sm:w-auto rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:cursor-not-allowed px-6 py-3 text-sm sm:text-base font-semibold text-white transition-colors"
             >
               {loading
-                ? submitPhase === "uploading"
+                ? jobProgress?.phase === "uploadTask" || jobProgress?.phase === "uploadVocab"
                   ? vtext("Đang tải ảnh lên...", "Uploading images...")
-                  : ptext("Đang tạo hướng dẫn IELTS...")
+                  : jobProgress?.phase === "submitJob"
+                    ? vtext("Đang gửi yêu cầu...", "Starting job...")
+                    : jobProgress?.phase === "checkResult"
+                      ? vtext("Đang kiểm tra kết quả...", "Checking result...")
+                      : ptext("Đang tạo hướng dẫn IELTS...")
                 : ptext("Tạo hướng dẫn viết IELTS")}
             </button>
-            {loading && (
-              <span role="status" className="text-xs text-emerald-300">
-                {submitPhase === "uploading"
-                  ? vtext("Đang tải ảnh đề bài và tài liệu lên máy chủ...", "Uploading task and reference images...")
-                  : vtext("Đang tạo hướng dẫn IELTS ở chế độ nền...", "Generating IELTS guide in the background...")}
-              </span>
-            )}
           </div>
+
+          {jobProgress && (() => {
+            const steps = buildProgressSteps(jobProgress);
+            if (!steps.length) return null;
+            const stepLabels = {
+              uploadTask: vtext("Tải ảnh đề bài", "Upload task image"),
+              uploadVocab: vtext("Tải ảnh từ vựng", "Upload vocabulary image"),
+              submitJob: vtext("Gửi yêu cầu tạo hướng dẫn", "Start generation job"),
+              generateGuide: vtext("Tạo hướng dẫn ở chế độ nền", "Generate guide in background"),
+              checkResult: vtext("Kiểm tra kết quả có sẵn", "Check ready result"),
+            };
+            const stateLabels = {
+              completed: vtext("Hoàn thành", "Completed"),
+              running: jobProgress.reconnecting
+                ? vtext("Đang kết nối lại...", "Reconnecting...")
+                : vtext("Đang thực hiện", "Running"),
+              waiting: vtext("Đang chờ", "Waiting"),
+              failed: vtext("Thất bại", "Failed"),
+            };
+            const liveMessage = jobProgress.phase === "complete"
+              ? vtext("Đã nhận xong hướng dẫn IELTS.", "IELTS guide ready.")
+              : jobProgress.failed
+                ? ""
+                : jobProgress.reconnecting
+                  ? vtext("Kết nối tạm gián đoạn, đang kiểm tra lại tiến độ...", "Temporary connection issue, reconnecting...")
+                  : `${stepLabels[jobProgress.phase] || ""}: ${stateLabels.running}`;
+            return (
+              <div className="rounded-xl border border-slate-700/80 bg-slate-900/60 px-3.5 py-2.5 space-y-2">
+                {liveMessage && (
+                  <p role="status" aria-live="polite" aria-atomic="true" className="text-xs font-medium text-emerald-300">
+                    {liveMessage}
+                  </p>
+                )}
+                <ol className="space-y-1.5 text-xs">
+                  {steps.map((step, index) => {
+                    const isDone = step.state === "completed";
+                    const isRunning = step.state === "running";
+                    const isFailed = step.state === "failed";
+                    return (
+                      <li
+                        key={step.key}
+                        aria-current={isRunning ? "step" : undefined}
+                        className="flex items-center justify-between gap-3"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span
+                            aria-hidden="true"
+                            className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${
+                              isDone
+                                ? "bg-emerald-600/30 text-emerald-300"
+                                : isRunning
+                                  ? "bg-amber-500/20 text-amber-300"
+                                  : isFailed
+                                    ? "bg-red-600/30 text-red-300"
+                                    : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {isDone ? "✓" : isFailed ? "!" : index + 1}
+                          </span>
+                          <span className={isDone ? "text-slate-200" : isRunning ? "text-white font-medium" : isFailed ? "text-red-200" : "text-slate-400"}>
+                            {stepLabels[step.key]}
+                          </span>
+                        </span>
+                        <span
+                          className={`shrink-0 ${
+                            isDone
+                              ? "text-emerald-300"
+                              : isRunning
+                                ? jobProgress.reconnecting
+                                  ? "text-amber-300"
+                                  : "text-sky-300"
+                                : isFailed
+                                  ? "text-red-300"
+                                  : "text-slate-500"
+                          }`}
+                        >
+                          {stateLabels[step.state]}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </div>
+            );
+          })()}
         </form>
       </div>
 
