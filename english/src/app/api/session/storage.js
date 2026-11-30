@@ -1,4 +1,4 @@
-import {archiveListening} from './listening-history';
+import {archiveListening} from './listening-history.js';
 import fs from "fs";
 import path from "path";
 import os from "os";
@@ -38,15 +38,26 @@ const MODE_CONFIG = {
     tag: (p) => p.listeningTargetLang ?? p.listening?.targetLang ?? (('listening' in p || 'lPreview' in p || 'listeningTargetLang' in p) ? p.targetLang : undefined),
     legacyTag: (raw) => raw.listeningTargetLang ?? 'vi',
   },
+  ielts: {
+    fields: ['ieltsGuide', 'ieltsTargetLang'],
+    detect: (p) => 'ieltsGuide' in p || 'ieltsTargetLang' in p,
+    tag: (p) => p.ieltsTargetLang ?? p.ieltsGuide?.targetLang ?? (('ieltsGuide' in p || 'ieltsTargetLang' in p) ? p.targetLang : undefined),
+    legacyTag: (raw) => raw.ieltsTargetLang ?? 'vi',
+  },
 };
 
+function getCacheDir() {
+  return process.env.CACHE_DIR || path.join(os.tmpdir(), "vocab_cache");
+}
+
 function ensureDir() {
-  if (!fs.existsSync(CACHE_DIR)) fs.mkdirSync(CACHE_DIR, { recursive: true });
+  const dir = getCacheDir();
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
 function getFilePath(sid) {
   const clean = String(sid).replace(/[^a-zA-Z0-9_-]/g, "");
-  return path.join(CACHE_DIR, `${clean}.json`);
+  return path.join(getCacheDir(), `${clean}.json`);
 }
 
 function readRawFile(file) {
@@ -237,6 +248,9 @@ export function deleteSession(sid, type, targetLang) {
       delete existing.writingTargetLang;
       delete existing.modelDraft;
       delete existing.modelDraftTargetLang;
+    } else if (type === "ielts") {
+      delete existing.ieltsGuide;
+      delete existing.ieltsTargetLang;
     }
     // Also clear from _locales for backward consistency on legacy full delete of mode
     for (const lang of Object.keys(_locales)) {
@@ -259,6 +273,9 @@ export function deleteSession(sid, type, targetLang) {
         delete _locales[lang].writingTargetLang;
         delete _locales[lang].modelDraft;
         delete _locales[lang].modelDraftTargetLang;
+      } else if (type === "ielts") {
+        delete _locales[lang].ieltsGuide;
+        delete _locales[lang].ieltsTargetLang;
       }
     }
     fs.writeFileSync(file, JSON.stringify({ savedAt: Date.now(), data: { ...existing, _locales } }), "utf8");
@@ -292,13 +309,16 @@ export function deleteSession(sid, type, targetLang) {
       delete obj.writingTargetLang;
       delete obj.modelDraft;
       delete obj.modelDraftTargetLang;
+    } else if (mKey === "ielts") {
+      delete obj.ieltsGuide;
+      delete obj.ieltsTargetLang;
     }
   };
 
   if (!type) {
     // Delete all modes for this locale
     delete _locales[norm];
-    for (const mKey of ["listening", "vocab", "grammar", "writing", "modelDraft"]) {
+    for (const mKey of ["listening", "vocab", "grammar", "writing", "modelDraft", "ielts"]) {
       const cfg = MODE_CONFIG[mKey];
       const flatTag = cfg.legacyTag(existing);
       if ((normalizeTargetLang(flatTag) || 'vi') === norm) {

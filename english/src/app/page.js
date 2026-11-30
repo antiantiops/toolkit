@@ -16,6 +16,7 @@ import Listening from "./Listening";
 import ListeningImage from "./ListeningImage";
 import ListeningHistory from "./ListeningHistory";
 import Writing from "./Writing";
+import IeltsWriting from "./IeltsWriting";
 import SpeakBtn from "./SpeakBtn";
 import ChatWordsNotice from './ChatWordsNotice';
 import FeatureNotice from "./FeatureNotice";
@@ -93,6 +94,8 @@ export default function Home() {
   const ptext = (text) => translatePage(text, targetLang);
   const pendingJobKey = useCallback((base) => (!targetLang || targetLang === "vi" ? `${base}-pending-job` : `${base}-pending-job-${targetLang}`), [targetLang]);
   const [mode, setMode] = useState("vocab");
+  const [writingSubTab, setWritingSubTab] = useState("business");
+  const [ieltsGuide, setIeltsGuide] = useState(null);
   const skipVocabRestore = useRef(false);
   const [listeningSource,setListeningSource]=useState("image");
   const [listeningEntry,setListeningEntry]=useState(null);
@@ -1457,6 +1460,28 @@ export default function Home() {
 
       {/* ============ WRITING MODE ============ */}
       {mode === "writing" && <>
+        <div role="tablist" aria-label={ptext("Chọn dạng bài Writing")} className="mb-4 flex gap-2">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={writingSubTab === "business"}
+            onClick={() => setWritingSubTab("business")}
+            className={`min-h-11 flex-1 sm:flex-none rounded-xl px-4 py-2 text-sm font-semibold transition-colors ${writingSubTab === "business" ? "bg-emerald-600 text-white" : "bg-slate-800 text-slate-300 hover:text-white"}`}
+          >
+            Business
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={writingSubTab === "ielts"}
+            onClick={() => setWritingSubTab("ielts")}
+            className={`min-h-11 flex-1 sm:flex-none rounded-xl px-4 py-2 text-sm font-semibold transition-colors ${writingSubTab === "ielts" ? "bg-emerald-600 text-white" : "bg-slate-800 text-slate-300 hover:text-white"}`}
+          >
+            IELTS
+          </button>
+        </div>
+
+        <div role="tabpanel" hidden={writingSubTab !== "business"}>
         <div className="mb-4 text-center">
           <p className="text-sm text-slate-300">
             Tải lên <b className="text-emerald-300">1 hoặc 2 trang</b> trong cùng một Unit để AI hướng dẫn học và đối chiếu trọn vẹn:
@@ -1691,12 +1716,17 @@ export default function Home() {
         {wRetry && !wLoading && <button onClick={() => analyzeWriting()} className="mb-3 rounded-lg bg-amber-600 px-4 py-2">{ptext("Thử lại phần lỗi")}</button>}
         <ErrorBanner message={wError} onDismiss={() => setWError(null)} />
         {writing && <Writing tourStep={writingTourStep} writing={writing} cachedModelDraft={wModelDraft} onModelDraft={setWModelDraft} SpeakBtn={SpeakBtn} CopyBtn={CopyBtn} />}
+        </div>
+
+        <div role="tabpanel" hidden={writingSubTab !== "ielts"}>
+          <IeltsWriting onGuideChange={setIeltsGuide} />
+        </div>
       </>}
 
       <div hidden={mode !== "listening"}><ListeningHistory onSelect={entry=>{setListeningEntry(entry);setListeningSource(entry.source);}} /><div className="mb-4 flex gap-2 overflow-x-auto">{[["image","Ảnh bài nghe"],["audio","File audio"],["text","Văn bản"],["spotify","Spotify"]].map(([value,label])=><button key={value} onClick={()=>{document.querySelectorAll("audio").forEach(player=>player.pause());if(value==="text")setListeningEntry(null);setListeningSource(value);}} className={`min-h-11 shrink-0 min-w-[140px] flex-1 rounded-xl px-4 text-sm font-semibold ${listeningSource===value?"bg-teal-600 text-white":"bg-slate-800 text-slate-400"}`}>{ptext(label)}</button>)}</div><div hidden={listeningSource!=="image"}><ListeningImage key={listeningEntry?.id||"current-image"} historyEntry={listeningEntry?.source==="image"?listeningEntry:null} onContextChange={setImageChatContext} clickableText={clickableText} /></div><div hidden={listeningSource!=="text"}><ListeningText historyEntry={listeningEntry?.source==="text"?listeningEntry:null} onContextChange={setTextChatContext} clickableText={clickableText} /></div><div hidden={listeningSource!=="spotify"}>{listeningSource==="spotify"&&<ListeningSpotify/>}</div><div hidden={listeningSource!=="audio"}><ListeningAudio key={listeningEntry?.id||"current-audio"} historyEntry={listeningEntry?.source==="audio"?listeningEntry:null} onContextChange={setAudioChatContext} clickableText={clickableText} /></div></div>
 
       {/* Lookup modal */}
-      <LessonChat context={{ mode, ...(mode === "listening" ? {source:listeningSource} : {}), lesson: mode === "listening" ? (listeningSource === "text" ? textChatContext : listeningSource === "audio" ? audioChatContext : listeningSource === "image" ? imageChatContext : null) : mode === "grammar" ? grammar : mode === "writing" ? writing : words, practice: mode === "listening" ? null : mode === "grammar" ? gPractice : practice, translation: mode === "listening" ? null : quickResult, wordLookup: mode !== "listening" && lookup && !lookup.loading && !lookup.error ? lookup : null }} />
+      <LessonChat context={{ mode, ...(mode === "listening" ? {source:listeningSource} : {}), ...(mode === "writing" ? { writingTrack: writingSubTab } : {}), lesson: mode === "listening" ? (listeningSource === "text" ? textChatContext : listeningSource === "audio" ? audioChatContext : listeningSource === "image" ? imageChatContext : null) : mode === "grammar" ? grammar : mode === "writing" ? (writingSubTab === "ielts" ? ieltsGuide : writing) : words, practice: mode === "listening" ? null : mode === "grammar" ? gPractice : practice, translation: mode === "listening" ? null : quickResult, wordLookup: mode !== "listening" && lookup && !lookup.loading && !lookup.error ? lookup : null }} />
       {lookup && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 p-3" onClick={() => setLookup(null)}>
           <div className="max-h-[85dvh] overflow-y-auto w-full max-w-md rounded-t-2xl sm:rounded-2xl border border-slate-600 bg-slate-900 p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
