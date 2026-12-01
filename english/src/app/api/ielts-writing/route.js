@@ -2,6 +2,18 @@ import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { after } from 'next/server';
 import { readIeltsUpload } from './uploads.mjs';
+import {
+  IELTS_GUIDE_TTL_MS,
+  cleanupCachedImageSnapshot,
+  commitCleanupCachedImages,
+  extractCachedSnapshotId,
+  isGuideExpired,
+  isValidImageKind,
+  readCachedIeltsImage,
+  resolveCachedImageEntry,
+  stripInternalGuideFields,
+  writeCachedImageSnapshot,
+} from './cached-images.mjs';
 import { cacheOwner } from '../session/owner';
 import { loadSession, saveSession } from '../session/storage.js';
 import { callJson } from '../../../lib/lessons/ai';
@@ -251,7 +263,7 @@ function generateJob(job, mainImage, vocabImage) {
     shape: 'object',
     maxTokens: 3500,
   })
-    .then(raw => {
+    .then(async raw => {
       const baseGuide = normalizeGuide(raw, band);
       const guide = hasPersonalization ? { ...baseGuide, personalizationId: randomUUID() } : baseGuide;
       if (!guide.readable || guide.taskType === 'uncertain') {
@@ -260,9 +272,39 @@ function generateJob(job, mainImage, vocabImage) {
         err.isUnreadable = true;
         throw err;
       }
-      const storedGuide = hasPersonalization ? { ...guide, personalization: { story, format } } : guide;
+      const { createHash } = await import('node:crypto');
+      const exerciseId = createHash('sha256').update(mainImage.buf).digest('hex');
+      const guideWithExercise = { ...guide, exerciseId };
+      const expiresAt = Date.now() + IELTS_GUIDE_TTL_MS;
+      let prevSnapshotId = null;
+      try {
+        prevSnapshotId = extractCachedSnapshotId(loadSession(owner, targetLang)?.ieltsGuide);
+      } catch {}
+      let cachedImages = null;
+      try {
+        cachedImages = await writeCachedImageSnapshot(owner, targetLang, {
+          task: mainImage,
+          vocabulary: vocabImage,
+          expiresAt,
+        });
+      } catch (imgErr) {
+        console.error('[ielts-writing:image-cache]', {
+          owner: owner.slice(0, 16),
+          jobId: job.id,
+          error: 'Image cache write failed',
+          code: imgErr?.code || undefined,
+        });
+      }
+      const storedGuide = {
+        ...guideWithExercise,
+        ...(hasPersonalization ? { personalization: { story, format } } : {}),
+        _expiresAt: expiresAt,
+        ...(cachedImages ? { _cachedImages: cachedImages } : {}),
+      };
+      let saved = false;
       try {
         saveSession(owner, { ieltsGuide: storedGuide, ieltsTargetLang: targetLang });
+        saved = true;
       } catch (cacheErr) {
         console.error('[ielts-writing:cache]', {
           owner: owner.slice(0, 16),
@@ -271,7 +313,15 @@ function generateJob(job, mainImage, vocabImage) {
           code: cacheErr?.code || undefined,
         });
       }
-      job.guide = guide;
+      if (saved) {
+        await commitCleanupCachedImages(owner, targetLang, {
+          activeId: cachedImages?.id ?? null,
+          prevId: prevSnapshotId,
+        }).catch(() => {});
+      } else if (cachedImages) {
+        await cleanupCachedImageSnapshot(owner, targetLang, cachedImages.id).catch(() => {});
+      }
+      job.guide = guideWithExercise;
       job.status = 'complete';
     })
     .catch(e => {
@@ -311,13 +361,41 @@ export async function GET(request) {
   const targetLang = normalizeTargetLang(params.get('targetLang'));
   if (!targetLang) return reply({ error: 'Ngôn ngữ không hợp lệ' }, 400);
 
+  const cachedImage = params.get('cachedImage');
+  if (cachedImage !== null) {
+    if (!isValidImageKind(cachedImage)) {
+      return reply({ error: 'Loại ảnh không hợp lệ' }, 400);
+    }
+    const data = loadSession(owner, targetLang);
+    const entry = resolveCachedImageEntry(data?.ieltsGuide, cachedImage);
+    if (!entry) return reply({ error: 'Không tìm thấy ảnh đã lưu' }, 404);
+    const img = await readCachedIeltsImage(owner, targetLang, entry.id, cachedImage, entry.mime, entry.size);
+    if (!img) return reply({ error: 'Không tìm thấy ảnh đã lưu' }, 404);
+    return new NextResponse(img.buf, {
+      status: 200,
+      headers: {
+        'Content-Type': img.mime,
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Ielts-Image-Id': entry.id,
+      },
+    });
+  }
+
   const data = loadSession(owner, targetLang);
   let guide = null;
-  if (data?.ieltsGuide && data.ieltsGuide.readable && data.ieltsGuide.taskType !== 'uncertain') {
-    const { personalization: _personalization, ...publicGuide } = data.ieltsGuide;
-    guide = publicGuide;
+  if (
+    data?.ieltsGuide &&
+    data.ieltsGuide.readable &&
+    data.ieltsGuide.taskType !== 'uncertain' &&
+    !isGuideExpired(data.ieltsGuide)
+  ) {
+    guide = stripInternalGuideFields(data.ieltsGuide);
   }
-  return reply({ guide });
+  const response = reply({ guide });
+  const snapshotId = guide && resolveCachedImageEntry(data.ieltsGuide, 'task')?.id;
+  if (snapshotId) response.headers.set('X-Ielts-Image-Id', snapshotId);
+  return response;
 }
 
 export async function POST(request) {
@@ -388,14 +466,28 @@ export async function POST(request) {
   };
   const dedupKey = JSON.stringify(normalized);
 
-  const mainImage = await readIeltsUpload(owner, imageId, 'task');
+  async function resolveRequestImage(id, kind) {
+    const direct = await readIeltsUpload(owner, id, kind);
+    if (direct) return direct;
+    let sessionData;
+    try {
+      sessionData = loadSession(owner, targetLang);
+    } catch {
+      return null;
+    }
+    const entry = resolveCachedImageEntry(sessionData?.ieltsGuide, kind);
+    if (!entry || entry.id.toLowerCase() !== id.toLowerCase()) return null;
+    return readCachedIeltsImage(owner, targetLang, entry.id, kind, entry.mime, entry.size);
+  }
+
+  const mainImage = await resolveRequestImage(imageId, 'task');
   if (!mainImage) {
     return reply({ error: 'Ảnh đề bài không tồn tại, đã hết hạn hoặc không hợp lệ. Vui lòng tải lên lại.' }, 400);
   }
 
   let vocabImage = null;
   if (vocabularyImageId) {
-    vocabImage = await readIeltsUpload(owner, vocabularyImageId, 'vocabulary');
+    vocabImage = await resolveRequestImage(vocabularyImageId, 'vocabulary');
     if (!vocabImage) {
       return reply({ error: 'Ảnh từ vựng tham khảo không tồn tại, đã hết hạn hoặc không hợp lệ. Vui lòng tải lên lại.' }, 400);
     }

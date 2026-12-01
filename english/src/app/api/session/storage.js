@@ -1,3 +1,4 @@
+import { isGuideExpired } from '../ielts-writing/cached-images.mjs';
 import {archiveListening} from './listening-history.js';
 import fs from "fs";
 import path from "path";
@@ -6,6 +7,7 @@ import { normalizeTargetLang } from '../../../lib/lookup/languages.mjs';
 
 const CACHE_DIR = process.env.CACHE_DIR || path.join(os.tmpdir(), "vocab_cache");
 const TTL_MS = 24 * 60 * 60 * 1000; // 1 day
+export const SPEAKING_TTL_MS = 2 * 24 * 60 * 60 * 1000; // 2 days (>= 2 days)
 
 const MODE_CONFIG = {
   vocab: {
@@ -44,6 +46,12 @@ const MODE_CONFIG = {
     tag: (p) => p.ieltsTargetLang ?? p.ieltsGuide?.targetLang ?? (('ieltsGuide' in p || 'ieltsTargetLang' in p) ? p.targetLang : undefined),
     legacyTag: (raw) => raw.ieltsTargetLang ?? 'vi',
   },
+  'ielts-speaking': {
+    fields: ['speakingAnalysis', 'speakingGuides', 'speakingFingerprint', 'speakingExpiresAt', 'speakingTargetLang'],
+    detect: (p) => 'speakingAnalysis' in p || 'speakingGuides' in p || 'speakingFingerprint' in p || 'speakingExpiresAt' in p || 'speakingTargetLang' in p,
+    tag: (p) => p.speakingTargetLang ?? p.speakingAnalysis?.targetLang ?? (('speakingAnalysis' in p || 'speakingGuides' in p || 'speakingFingerprint' in p || 'speakingExpiresAt' in p || 'speakingTargetLang' in p) ? p.targetLang : undefined),
+    legacyTag: (raw) => raw.speakingTargetLang ?? 'vi',
+  },
 };
 
 function getCacheDir() {
@@ -60,12 +68,31 @@ function getFilePath(sid) {
   return path.join(getCacheDir(), `${clean}.json`);
 }
 
+function getValidSpeakingExpiresAt(raw) {
+  let maxExp = 0;
+  if (!raw || !raw.data) return 0;
+  if (typeof raw.data.speakingExpiresAt === 'number') {
+    maxExp = Math.max(maxExp, raw.data.speakingExpiresAt);
+  }
+  if (raw.data._locales && typeof raw.data._locales === 'object') {
+    for (const loc of Object.values(raw.data._locales)) {
+      if (loc && typeof loc.speakingExpiresAt === 'number') {
+        maxExp = Math.max(maxExp, loc.speakingExpiresAt);
+      }
+    }
+  }
+  return maxExp;
+}
+
 function readRawFile(file) {
   if (!fs.existsSync(file)) return null;
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (Date.now() - raw.savedAt > TTL_MS) {
-      fs.unlinkSync(file);
+    const now = Date.now();
+    const maxSpeakingExpiresAt = getValidSpeakingExpiresAt(raw);
+    const retainUntil = Math.max((raw.savedAt || 0) + TTL_MS, maxSpeakingExpiresAt);
+    if (now > retainUntil) {
+      try { fs.unlinkSync(file); } catch {}
       return null;
     }
     return raw;
@@ -171,10 +198,39 @@ export function loadSession(sid, targetLang) {
 
   const rawData = rawFile.data;
   const { _locales, ...flatData } = rawData;
+  const now = Date.now();
+  const isGlobalExpired = (now - (rawFile.savedAt || 0)) > TTL_MS;
+
+  const filterExpiredModes = (obj) => {
+    if (!obj) return obj;
+    const res = { ...obj };
+    if (isGlobalExpired) {
+      for (const [mKey, cfg] of Object.entries(MODE_CONFIG)) {
+        if (mKey !== 'ielts-speaking') {
+          for (const f of cfg.fields) {
+            delete res[f];
+          }
+        }
+      }
+    }
+    if (res.ieltsGuide && isGuideExpired(res.ieltsGuide, now)) {
+      delete res.ieltsGuide;
+      delete res.ieltsTargetLang;
+    }
+    const spkExp = res.speakingExpiresAt ?? flatData.speakingExpiresAt;
+    if (!spkExp || now >= spkExp) {
+      for (const f of MODE_CONFIG['ielts-speaking'].fields) {
+        delete res[f];
+      }
+    }
+    return res;
+  };
 
   if (targetLang === undefined) {
     // Unchanged latest flat object for old callers, without _locales
-    return flatData;
+    const filtered = filterExpiredModes(flatData);
+    delete filtered._locales;
+    return filtered;
   }
 
   const norm = normalizeTargetLang(targetLang);
@@ -182,7 +238,7 @@ export function loadSession(sid, targetLang) {
 
   const effectiveLocales = _locales || seedLocales(flatData);
   const snapshot = effectiveLocales[norm] || {};
-  const result = { ...snapshot };
+  let result = { ...snapshot };
 
   // Fall back to flat data for missing mode ONLY if flat data matches target locale and flatData has no _locales tracking
   if (!_locales) {
@@ -203,6 +259,7 @@ export function loadSession(sid, targetLang) {
     }
   }
 
+  result = filterExpiredModes(result);
   delete result._locales;
   return result;
 }
@@ -251,6 +308,12 @@ export function deleteSession(sid, type, targetLang) {
     } else if (type === "ielts") {
       delete existing.ieltsGuide;
       delete existing.ieltsTargetLang;
+    } else if (type === "ielts-speaking") {
+      delete existing.speakingAnalysis;
+      delete existing.speakingGuides;
+      delete existing.speakingFingerprint;
+      delete existing.speakingExpiresAt;
+      delete existing.speakingTargetLang;
     }
     // Also clear from _locales for backward consistency on legacy full delete of mode
     for (const lang of Object.keys(_locales)) {
@@ -276,9 +339,15 @@ export function deleteSession(sid, type, targetLang) {
       } else if (type === "ielts") {
         delete _locales[lang].ieltsGuide;
         delete _locales[lang].ieltsTargetLang;
+      } else if (type === "ielts-speaking") {
+        delete _locales[lang].speakingAnalysis;
+        delete _locales[lang].speakingGuides;
+        delete _locales[lang].speakingFingerprint;
+        delete _locales[lang].speakingExpiresAt;
+        delete _locales[lang].speakingTargetLang;
       }
     }
-    fs.writeFileSync(file, JSON.stringify({ savedAt: Date.now(), data: { ...existing, _locales } }), "utf8");
+    fs.writeFileSync(file, JSON.stringify({ savedAt: rawFile.savedAt || Date.now(), data: { ...existing, _locales } }), "utf8");
     return;
   }
 
@@ -312,13 +381,19 @@ export function deleteSession(sid, type, targetLang) {
     } else if (mKey === "ielts") {
       delete obj.ieltsGuide;
       delete obj.ieltsTargetLang;
+    } else if (mKey === "ielts-speaking") {
+      delete obj.speakingAnalysis;
+      delete obj.speakingGuides;
+      delete obj.speakingFingerprint;
+      delete obj.speakingExpiresAt;
+      delete obj.speakingTargetLang;
     }
   };
 
   if (!type) {
     // Delete all modes for this locale
     delete _locales[norm];
-    for (const mKey of ["listening", "vocab", "grammar", "writing", "modelDraft", "ielts"]) {
+    for (const mKey of ["listening", "vocab", "grammar", "writing", "modelDraft", "ielts", "ielts-speaking"]) {
       const cfg = MODE_CONFIG[mKey];
       const flatTag = cfg.legacyTag(existing);
       if ((normalizeTargetLang(flatTag) || 'vi') === norm) {
@@ -336,5 +411,5 @@ export function deleteSession(sid, type, targetLang) {
     }
   }
 
-  fs.writeFileSync(file, JSON.stringify({ savedAt: Date.now(), data: { ...existing, _locales } }), "utf8");
+  fs.writeFileSync(file, JSON.stringify({ savedAt: rawFile.savedAt || Date.now(), data: { ...existing, _locales } }), "utf8");
 }

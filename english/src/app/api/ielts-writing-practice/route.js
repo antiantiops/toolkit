@@ -1,6 +1,10 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, after } from 'next/server';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
 import { cacheOwner } from '../session/owner';
-import { loadSession, saveSession } from '../session/storage.js';
+import { loadSession } from '../session/storage.js';
 import { callJson } from '../../../lib/lessons/ai';
 import { normalizeTargetLang } from '../../../lib/lookup/languages.mjs';
 import { languageInstruction } from '../../../lib/lessons/language.mjs';
@@ -8,6 +12,7 @@ import { languageInstruction } from '../../../lib/lessons/language.mjs';
 export const dynamic = 'force-dynamic';
 
 const MAX_BODY_BYTES = 32 * 1024;
+const ALLOWED_ORIGIN = 'https://english.nimtechnology.com';
 const MAX_PROMPT_CHARS = 3000;
 const MAX_ANSWER_CHARS = 4000;
 const MAX_LIST_ITEMS = 12;
@@ -17,6 +22,59 @@ const MAX_FORMAT_CHARS = 2000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const VALID_STAGES = new Set(['analyze', 'draft', 'sample']);
+// ponytail: jobs survive browser reload, not a Node restart; use a durable queue for restart recovery or replicas.
+const sampleJobs = new Map();
+const SAMPLE_TTL = 30 * 60 * 1000;
+const sampleFile = (owner, lang) => path.join(
+  process.env.CACHE_DIR || path.join(os.tmpdir(), 'vocab_cache'),
+  'ielts-writing-samples',
+  `${createHash('sha256').update(JSON.stringify([owner, lang])).digest('hex')}.json`,
+);
+function pruneSampleJobs(reserve = 0) {
+  const cutoff = Date.now() - SAMPLE_TTL;
+  for (const [id, job] of sampleJobs) {
+    if (job.status !== 'running' && (job.updatedAt < cutoff || sampleJobs.size + reserve > 100)) {
+      sampleJobs.delete(id);
+    }
+  }
+}
+function guideKey(guide) {
+  if (!guide?.readable || !VALID_TASK_TYPES.has(guide.taskType) || typeof guide.promptText !== 'string' || !guide.promptText.trim()) return null;
+  if (typeof guide.exerciseId === 'string' && /^[a-f0-9]{64}$/.test(guide.exerciseId)) return guide.exerciseId;
+  return createHash('sha256').update(JSON.stringify([
+    guide.taskType, guide.promptText.trim(), typeof guide.band === 'number' ? guide.band : null,
+    typeof guide.personalizationId === 'string' ? guide.personalizationId.trim().toLowerCase() || null : null,
+  ])).digest('hex');
+}
+function readSample(owner, lang, key, legacy) {
+  try {
+    const entry = JSON.parse(fs.readFileSync(sampleFile(owner, lang), 'utf8'));
+    if (entry.key === key) return normalizeSampleDraft(entry.sampleDraft);
+  } catch {}
+  try { return normalizeSampleDraft(legacy); } catch { return null; }
+}
+async function runSample(job, value, personalization) {
+  let temp;
+  try {
+    const raw = await callJson(buildSamplePrompt({ ...value, personalization }), {
+      requestId: `ielts-sample-${job.id}`, stage: 'ielts-writing-practice-sample', shape: 'object', maxTokens: 3500,
+    });
+    const sampleDraft = normalizeSampleDraft(raw);
+    if (guideKey(loadSession(job.owner, job.lang)?.ieltsGuide) !== job.key) throw new Error('Exercise changed');
+    const file = sampleFile(job.owner, job.lang);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    temp = `${file}.${job.id}.tmp`;
+    fs.writeFileSync(temp, JSON.stringify({ key: job.key, sampleDraft }), { mode: 0o600, flag: 'wx' });
+    fs.renameSync(temp, file);
+    job.status = 'complete';
+  } catch {
+    job.status = 'failed';
+    job.error = 'Không tạo hoặc lưu được bài mẫu IELTS. Vui lòng thử lại.';
+    if (temp) try { fs.unlinkSync(temp); } catch {}
+  }
+  job.updatedAt = Date.now();
+  pruneSampleJobs();
+}
 const VALID_TASK_TYPES = new Set(['Academic Task 1', 'General Training Task 1', 'Task 2']);
 
 const reply = (data, status = 200) =>
@@ -266,25 +324,6 @@ function matchesGuideContext(guide, value) {
   return !hasGuidePersonalization(guide);
 }
 
-function stableSerialize(value) {
-  if (value === null || typeof value !== 'object') {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map(item => (item === undefined ? 'null' : stableSerialize(item))).join(',')}]`;
-  }
-  const keys = Object.keys(value)
-    .filter(k => value[k] !== undefined)
-    .sort();
-  return `{${keys.map(k => `${JSON.stringify(k)}:${stableSerialize(value[k])}`).join(',')}}`;
-}
-
-function serializeGuideBaseline(guide) {
-  if (!guide || typeof guide !== 'object' || Array.isArray(guide)) return null;
-  const { sampleDraft: _ignored, ...rest } = guide;
-  return stableSerialize(rest);
-}
-
 function buildSamplePrompt({ taskType, promptText, requirements, strategy, band, personalization }) {
   const bandContext =
     band === null
@@ -417,6 +456,27 @@ function normalizeSampleDraft(raw) {
   return { paragraphs };
 }
 
+export async function GET(request) {
+  const owner = cacheOwner(request);
+  if (!owner) return reply({ error: 'Cần đăng nhập qua Kong' }, 401);
+  const url = new URL(request.url);
+  const targetLang = normalizeTargetLang(url.searchParams.get('targetLang'));
+  if (!targetLang) return reply({ error: 'Ngôn ngữ không hợp lệ' }, 400);
+  const guide = loadSession(owner, targetLang)?.ieltsGuide;
+  const key = guideKey(guide);
+  if (!key || (url.searchParams.get('exerciseId') || url.searchParams.get('contextKey')) !== key) return reply({ error: 'Guide not found' }, 404);
+  pruneSampleJobs();
+  const jobId = url.searchParams.get('jobId');
+  const matches = [...sampleJobs.values()].filter(j => j.owner === owner && j.lang === targetLang && j.key === key);
+  const job = jobId ? matches.find(j => j.id === jobId) : matches.at(-1);
+  if (jobId && !job) return reply({ error: 'Job not found' }, 404);
+  const cached = readSample(owner, targetLang, key, guide.sampleDraft);
+  if (cached) return reply({ status: 'complete', sampleDraft: cached });
+  if (job?.status === 'running') return reply({ jobId: job.id, status: 'running' });
+  if (job?.status === 'failed') return reply({ jobId: job.id, status: 'failed', error: job.error });
+  return reply({ status: 'idle' });
+}
+
 export async function POST(request) {
   const owner = cacheOwner(request);
   if (!owner) return reply({ error: 'Cần đăng nhập qua Kong' }, 401);
@@ -452,16 +512,12 @@ export async function POST(request) {
   const isPersonalized = Boolean(validated.value.personalizationId);
   let matchedGuide = null;
   let personalization = null;
-  let initialBaseline = null;
 
   try {
     const initialSession = await loadSession(owner, validated.value.targetLang);
     if (matchesGuideContext(initialSession?.ieltsGuide, validated.value)) {
       matchedGuide = initialSession.ieltsGuide;
       personalization = isPersonalized ? extractPersonalization(matchedGuide) : null;
-      if (validated.value.stage === 'sample') {
-        initialBaseline = serializeGuideBaseline(matchedGuide);
-      }
     }
   } catch {
     console.error('[ielts-writing-practice][cache-load]', {
@@ -469,6 +525,9 @@ export async function POST(request) {
       message: 'Practice cache read failed',
     });
   }
+
+  if (validated.value.stage === 'sample' && request.headers.get('origin') !== ALLOWED_ORIGIN) return reply({ error: 'Invalid origin' }, 403);
+  if (validated.value.stage === 'sample' && !matchedGuide) return reply({ error: 'Guide not found' }, 404);
 
   if (isPersonalized && (!matchedGuide || !personalization)) {
     return reply(
@@ -482,34 +541,22 @@ export async function POST(request) {
 
   try {
     if (validated.value.stage === 'sample') {
-      const raw = await callJson(buildSamplePrompt({ ...validated.value, personalization }), {
-        requestId: `ielts-sample-${owner.slice(0, 12)}-${Date.now()}`,
-        stage: 'ielts-writing-practice-sample',
-        shape: 'object',
-        maxTokens: 3500,
-      });
-      const sampleDraft = normalizeSampleDraft(raw);
-      if (initialBaseline !== null && !request.signal?.aborted) {
-        try {
-          const existing = await loadSession(owner, validated.value.targetLang);
-          if (
-            !request.signal?.aborted &&
-            matchesGuideContext(existing?.ieltsGuide, validated.value) &&
-            serializeGuideBaseline(existing.ieltsGuide) === initialBaseline
-          ) {
-            await saveSession(owner, {
-              ieltsGuide: { ...existing.ieltsGuide, sampleDraft },
-              ieltsTargetLang: validated.value.targetLang,
-            });
-          }
-        } catch {
-          console.error('[ielts-writing-practice][cache-save]', {
-            stage: 'sample',
-            message: 'Sample cache save failed',
-          });
-        }
+      const key = guideKey(matchedGuide);
+      if (!key || (body.exerciseId !== undefined && body.exerciseId !== key)) return reply({ error: 'Guide not found' }, 404);
+      const cached = readSample(owner, validated.value.targetLang, key, matchedGuide.sampleDraft);
+      if (cached) return reply({ status: 'complete', sampleDraft: cached });
+      pruneSampleJobs(1);
+      const running = [...sampleJobs.values()].filter(j => j.status === 'running');
+      const active = running.find(j => j.owner === owner && j.lang === validated.value.targetLang && j.key === key);
+      if (active) return reply({ jobId: active.id, status: 'running' }, 202);
+      if (running.length >= 4 || running.some(j => j.owner === owner && j.lang === validated.value.targetLang)) {
+        return reply({ error: 'Đang có tác vụ tạo bài mẫu. Vui lòng thử lại sau.' }, 429);
       }
-      return reply({ sampleDraft });
+      const job = { id: randomUUID(), owner, lang: validated.value.targetLang, key, status: 'running', updatedAt: Date.now() };
+      sampleJobs.set(job.id, job);
+      try { after(() => runSample(job, validated.value, personalization)); }
+      catch (err) { sampleJobs.delete(job.id); throw err; }
+      return reply({ jobId: job.id, status: 'running' }, 202);
     }
 
     const prompt = buildPrompt({ ...validated.value, personalization });

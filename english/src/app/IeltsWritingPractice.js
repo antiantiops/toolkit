@@ -104,14 +104,60 @@ function FeedbackBlock({ title, feedback, ptext }) {
   );
 }
 
-export default function IeltsWritingPractice({ guide, activeSection = "brief", children }) {
+const SAMPLE_URL = "/api/ielts-writing-practice";
+
+async function pollSample(guide, targetLang, signal, onRunning, jobId) {
+  const params = new URLSearchParams({ targetLang: targetLang || "vi" });
+  if (guide.exerciseId) params.set("exerciseId", guide.exerciseId);
+  else {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([
+      guide.taskType, guide.promptText.trim(), typeof guide.band === "number" ? guide.band : null,
+      guide.personalizationId?.trim().toLowerCase() || null,
+    ])));
+    params.set("contextKey", [...new Uint8Array(digest)].map((x) => x.toString(16).padStart(2, "0")).join(""));
+  }
+  if (jobId) params.set("jobId", jobId);
+  for (let i = 0; i < 180; i += 1) {
+    if (i > 0 || jobId) await new Promise((resolve) => setTimeout(resolve, 2000));
+    signal.throwIfAborted();
+    let response;
+    try {
+      response = await fetch(`${SAMPLE_URL}?${params}`, { signal, cache: "no-store" });
+    } catch (err) {
+      signal.throwIfAborted();
+      if (err instanceof TypeError) continue;
+      throw err;
+    }
+    if ([502, 503, 504].includes(response.status)) continue;
+    const data = await response.json().catch(() => null);
+    signal.throwIfAborted();
+    if ((!params.has("jobId") && response.status === 404) || data?.status === "idle") return null;
+    if (!response.ok || data?.status === "failed") throw new Error(data?.error || "Không tải được trạng thái bài mẫu.");
+    if (data?.status === "complete" && isValidSampleDraft(data.sampleDraft)) return data.sampleDraft;
+    if (data?.status !== "running" || !data.jobId) throw new Error("Không tải được trạng thái bài mẫu.");
+    params.set("jobId", data.jobId);
+    onRunning();
+  }
+  throw new Error("Chưa nhận được bài mẫu. Tải lại trang để kiểm tra tiến độ.");
+}
+
+export default function IeltsWritingPractice(props) {
   const { targetLang } = useLanguage();
+  const { guide } = props;
+  const key = JSON.stringify([targetLang, guide?.exerciseId, guide?.taskType, guide?.promptText, guide?.band, guide?.personalizationId]);
+  return <WritingPractice key={key} {...props} targetLang={targetLang} />;
+}
+
+function WritingPractice({ guide, activeSection = "brief", children, targetLang, clickableText }) {
   const ptext = (text) => translatePage(text, targetLang);
 
   const analyzeId = useId();
   const draftId = useId();
   const abortRef = useRef(null);
   const reqSeq = useRef(0);
+  const sampleAbortRef = useRef(null);
+  const sampleSeq = useRef(0);
+  const mountedRef = useRef(true);
   const dialogRef = useRef(null);
   const lastTriggerRef = useRef(null);
 
@@ -139,6 +185,7 @@ export default function IeltsWritingPractice({ guide, activeSection = "brief", c
   const taskType = PRACTICE_TASKS.has(guide?.taskType) ? guide.taskType : null;
   const canPractice = Boolean(guide?.readable && taskType && promptText);
   const copy = taskType ? STAGE_LABELS[taskType] : null;
+  const band = typeof guide?.band === "number" && Number.isFinite(guide.band) ? guide.band : null;
 
   useEffect(() => {
     reqSeq.current += 1;
@@ -158,9 +205,39 @@ export default function IeltsWritingPractice({ guide, activeSection = "brief", c
     setSampleLang("vi");
     setSelectedSentence(null);
     setCopiedSentence(false);
+    sampleSeq.current += 1;
+    sampleAbortRef.current?.abort();
+    sampleAbortRef.current = null;
   }, [guide]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      sampleAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!canPractice || !copy) return;
+    const seq = ++sampleSeq.current;
+    sampleAbortRef.current?.abort();
+    const controller = new AbortController();
+    sampleAbortRef.current = controller;
+    const lookup = async () => {
+      try {
+        const draft = await pollSample(guide, targetLang, controller.signal, () => setSampleBusy(true));
+        if (draft && !controller.signal.aborted && seq === sampleSeq.current) setSampleDraft(draft);
+      } catch (err) {
+        if (!controller.signal.aborted && seq === sampleSeq.current) setSampleError(ptext(err.message));
+      } finally {
+        if (!controller.signal.aborted && seq === sampleSeq.current) setSampleBusy(false);
+      }
+    };
+    lookup();
+    return () => controller.abort();
+  }, [guide, canPractice, copy, taskType, promptText, band, targetLang]);
 
   useEffect(() => {
     if (activeSection !== "sample") {
@@ -214,7 +291,6 @@ export default function IeltsWritingPractice({ guide, activeSection = "brief", c
 
   const requirements = clampList(guide?.requirements);
   const strategy = flattenStrategy(guide?.strategy);
-  const band = typeof guide?.band === "number" && Number.isFinite(guide.band) ? guide.band : null;
 
   const submitStage = async (stage) => {
     const isAnalyze = stage === "analyze";
@@ -292,16 +368,16 @@ export default function IeltsWritingPractice({ guide, activeSection = "brief", c
   };
 
   const fetchSampleDraft = async () => {
-    const seq = ++reqSeq.current;
-    abortRef.current?.abort();
+    const seq = ++sampleSeq.current;
+    sampleAbortRef.current?.abort();
     const controller = new AbortController();
-    abortRef.current = controller;
+    sampleAbortRef.current = controller;
 
     setSampleBusy(true);
     setSampleError(null);
 
     try {
-      const res = await fetch("/api/ielts-writing-practice", {
+      const res = await fetch(SAMPLE_URL, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         signal: controller.signal,
@@ -313,30 +389,30 @@ export default function IeltsWritingPractice({ guide, activeSection = "brief", c
           strategy,
           band,
           targetLang: targetLang || "vi",
+          ...(typeof guide?.exerciseId === "string" && guide.exerciseId.trim() ? { exerciseId: guide.exerciseId.trim() } : {}),
           ...(typeof guide?.personalizationId === "string" && guide.personalizationId.trim()
             ? { personalizationId: guide.personalizationId.trim() }
             : {}),
         }),
       });
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
+      const data = await res.json().catch(() => null);
+      if (controller.signal.aborted || seq !== sampleSeq.current) return;
+      const draft = res.status === 202 && data?.jobId
+        ? await pollSample(guide, targetLang, controller.signal, () => {}, data.jobId)
+        : data?.sampleDraft;
+      if (controller.signal.aborted || seq !== sampleSeq.current) return;
+      if (!res.ok || !isValidSampleDraft(draft)) {
+        throw new Error(data?.error || "Không tạo được bài mẫu IELTS lúc này. Vui lòng thử lại.");
       }
-      if (seq !== reqSeq.current) return;
-      if (!res.ok || !isValidSampleDraft(data?.sampleDraft)) {
-        throw new Error(data?.error || ptext("Không tạo được bài mẫu IELTS lúc này. Vui lòng thử lại."));
-      }
-      setSampleDraft(data.sampleDraft);
+      setSampleDraft(draft);
       setSampleLang("vi");
       setSelectedSentence(null);
     } catch (err) {
-      if (err?.name === "AbortError" || seq !== reqSeq.current) return;
+      if (err?.name === "AbortError" || seq !== sampleSeq.current || !mountedRef.current) return;
       const msg = err?.message || ptext("Không tạo được bài mẫu IELTS lúc này. Vui lòng thử lại.");
       setSampleError(msg);
     } finally {
-      if (seq === reqSeq.current) {
+      if (seq === sampleSeq.current && mountedRef.current) {
         setSampleBusy(false);
       }
     }
@@ -381,7 +457,7 @@ export default function IeltsWritingPractice({ guide, activeSection = "brief", c
               </span>
               <button
                 type="submit"
-                disabled={sampleBusy || analyzeBusy || draftBusy || !analysisText.trim()}
+                disabled={analyzeBusy || draftBusy || !analysisText.trim()}
                 aria-busy={analyzeBusy}
                 className="min-h-11 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:bg-slate-700 disabled:cursor-not-allowed px-4 py-2 text-xs sm:text-sm font-semibold text-white transition-colors"
               >
@@ -427,7 +503,7 @@ export default function IeltsWritingPractice({ guide, activeSection = "brief", c
               </span>
               <button
                 type="submit"
-                disabled={sampleBusy || analyzeBusy || draftBusy || !draftText.trim()}
+                disabled={analyzeBusy || draftBusy || !draftText.trim()}
                 aria-busy={draftBusy}
                 className="min-h-11 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:cursor-not-allowed px-4 py-2 text-xs sm:text-sm font-semibold text-white transition-colors"
               >
@@ -494,7 +570,7 @@ export default function IeltsWritingPractice({ guide, activeSection = "brief", c
               <button
                 type="button"
                 onClick={fetchSampleDraft}
-                disabled={sampleBusy || analyzeBusy || draftBusy}
+                disabled={sampleBusy}
                 aria-busy={sampleBusy}
                 className="min-h-11 rounded-xl bg-teal-600 hover:bg-teal-500 disabled:bg-slate-700 disabled:cursor-not-allowed px-4 py-2 text-xs sm:text-sm font-semibold text-white shadow transition-colors inline-flex items-center gap-1.5"
               >
@@ -503,6 +579,8 @@ export default function IeltsWritingPractice({ guide, activeSection = "brief", c
             )}
           </div>
         </div>
+
+        {sampleBusy && <p role="status" aria-live="polite" className="text-xs text-teal-300">{ptext("Bài mẫu đang được tạo nền...")}</p>}
 
         {sampleError && (
           <p role="alert" className="text-xs text-red-300">
@@ -606,7 +684,7 @@ export default function IeltsWritingPractice({ guide, activeSection = "brief", c
                   </button>
                 </div>
               </div>
-              <p className="text-sm sm:text-base text-slate-100 leading-relaxed">{selectedSentence.en}</p>
+              <p className="text-sm sm:text-base text-slate-100 leading-relaxed">{clickableText?.(selectedSentence.en, undefined, selectedSentence.en) ?? selectedSentence.en}</p>
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 space-y-1.5">
@@ -620,7 +698,7 @@ export default function IeltsWritingPractice({ guide, activeSection = "brief", c
                 <ul className="space-y-2">
                   {selectedSentence.phrases.map((ph, idx) => (
                     <li key={idx} className="rounded-lg border border-slate-800/80 bg-slate-900/80 p-2.5 text-xs space-y-1">
-                      <div className="font-semibold text-teal-200">{ph.en}</div>
+                      <div className="font-semibold text-teal-200">{clickableText?.(ph.en, undefined, selectedSentence.en) ?? ph.en}</div>
                       {ph.vi && <div className="text-slate-200">{ph.vi}</div>}
                       {ph.note && <div className="text-slate-400 italic">{ph.note}</div>}
                     </li>

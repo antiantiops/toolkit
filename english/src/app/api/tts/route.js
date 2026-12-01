@@ -32,7 +32,7 @@ export async function POST(request) {
       method: "POST",
       headers,
       signal: AbortSignal.timeout(90000),
-      body: JSON.stringify({ model: `edge-tts/${voice}`, input: text, response_format: "mp3" }),
+      body: JSON.stringify({ model: `edge-tts/${voice}`, input: text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"), response_format: "mp3" }),
     });
     if (!res.ok) { log("upstream-error", { status: res.status, voice }); return NextResponse.json({ error: `Dịch vụ giọng đọc trả HTTP ${res.status}`, requestId }, { status: 502 }); }
     const audio = await res.arrayBuffer();

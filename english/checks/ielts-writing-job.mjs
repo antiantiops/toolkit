@@ -1,3 +1,4 @@
+import * as imageCache from '../src/app/api/ielts-writing/cached-images.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -26,6 +27,16 @@ function loadRoute(deps) {
     'callJson',
     'normalizeTargetLang',
     'languageInstruction',
+    'IELTS_GUIDE_TTL_MS',
+    'cleanupCachedImageSnapshot',
+    'commitCleanupCachedImages',
+    'extractCachedSnapshotId',
+    'isGuideExpired',
+    'isValidImageKind',
+    'readCachedIeltsImage',
+    'resolveCachedImageEntry',
+    'stripInternalGuideFields',
+    'writeCachedImageSnapshot',
     `${body}\nreturn { GET, POST, dynamic };`
   );
   const NextResponse = {
@@ -41,7 +52,17 @@ function loadRoute(deps) {
     deps.saveSession,
     deps.callJson,
     deps.normalizeTargetLang ?? (v => (v === 'vi' || v === 'en' ? v : null)),
-    deps.languageInstruction ?? (() => '')
+    deps.languageInstruction ?? (() => ''),
+    imageCache.IELTS_GUIDE_TTL_MS,
+    async () => {},
+    async () => {},
+    imageCache.extractCachedSnapshotId,
+    imageCache.isGuideExpired,
+    imageCache.isValidImageKind,
+    imageCache.readCachedIeltsImage,
+    imageCache.resolveCachedImageEntry,
+    imageCache.stripInternalGuideFields,
+    async () => null,
   );
 }
 

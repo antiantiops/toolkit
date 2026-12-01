@@ -24,6 +24,40 @@ export default function ListeningImage({onContextChange,historyEntry,clickableTe
   const it = text => translateImage(text, targetLang);
   const t = text => sharedT(text);
   const pendingKey = targetLang === 'vi' ? 'listening-image-pending-job' : `listening-image-pending-job-${targetLang}`;
+  const audioJobKey = targetLang === 'vi' ? 'listening-image-audio-job' : `listening-image-audio-job-${targetLang}`;
+  const DEFAULT_VOICE = 'en-US-AriaNeural';
+  const jobFingerprint = async (current, selectedVoices = {}) => {
+    const sentences = Array.isArray(current?.sentences) ? current.sentences : [];
+    const clips = sentences.map(sentence => ({
+      paragraph: spokenSentence(sentence),
+      voice: (selectedVoices && Object.hasOwn(selectedVoices, sentence.speaker) && selectedVoices[sentence.speaker]) || DEFAULT_VOICE,
+    }));
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(clips)));
+    return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+  };
+  const clearAudioJob = () => { try { sessionStorage.removeItem(audioJobKey); } catch {} };
+  const writeAudioJob = async (jobId, current, selectedVoices, fingerprint = null) => {
+    try {
+      const fp = fingerprint || await jobFingerprint(current, selectedVoices);
+      sessionStorage.setItem(audioJobKey, JSON.stringify({ jobId, fingerprint: fp }));
+    } catch {}
+  };
+  const readAudioJob = async (current, selectedVoices, expectedFingerprint = null) => {
+    try {
+      const raw = sessionStorage.getItem(audioJobKey);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      const fp = expectedFingerprint || await jobFingerprint(current, selectedVoices);
+      if (!parsed || typeof parsed.jobId !== 'string' || !parsed.jobId || !fp || parsed.fingerprint !== fp) {
+        clearAudioJob();
+        return null;
+      }
+      return parsed.jobId;
+    } catch {
+      clearAudioJob();
+      return null;
+    }
+  };
   historyEntry = (historyEntry?.lesson?.targetLang || historyEntry?.targetLang || 'vi') === targetLang ? historyEntry : null;
   const [pages,setPages]=useState([]), [croppedPages,setCroppedPages]=useState([]), [pageIndex,setPageIndex]=useState(0), [joining,setJoining]=useState(false);
   const [crop, setCrop] = useState(null), [preview, setPreview] = useState(null), [upload, setUpload] = useState(null), [confirm, setConfirm] = useState(false);
@@ -45,23 +79,236 @@ export default function ListeningImage({onContextChange,historyEntry,clickableTe
     if (!panel || !line) return;
     panel.scrollTo({ top: panel.scrollTop + line.getBoundingClientRect().top - panel.getBoundingClientRect().top - panel.clientHeight / 2 + line.clientHeight / 2, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
   }, [index, clips.length, paragraphView]);
-  const audio = useRef(null), resources = useRef([]), fileInput = useRef(null), version = useRef(0), loaded = useRef(false), resume = useRef(false);
+  const audio = useRef(null), resources = useRef([]), fileInput = useRef(null), version = useRef(0), loaded = useRef(false), resume = useRef(false), pollAbort = useRef(null);
   const release = () => { URL.revokeObjectURL(fullAudio.current);fullAudio.current='';setAudioUrl(''); audio.current?.pause(); resume.current = false; seekTo.current = null; resources.current.forEach(c => URL.revokeObjectURL(c.url)); resources.current = []; setClips([]); setIndex(0); setElapsed(0); setPlaying(false); };
+  const sleepWithSignal = (ms, signal) => new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+    const onAbort = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); reject(signal.reason || new DOMException('Aborted', 'AbortError')); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+  const hydrateClips = async (current, selectedVoices, token, signal) => {
+    // Decode without HTMLAudio metadata probes: mobile browsers can reject detached probes.
+    const requestClip = sentence => fetchWithRetry('/api/listening', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paragraph: spokenSentence(sentence), cacheOnly: true, voice: selectedVoices[sentence.speaker] || DEFAULT_VOICE }), timeout: 100000, signal }, 2, 1500);
+    for (let i = resources.current.length; i < current.sentences.length; i++) {
+      if (token !== version.current || signal?.aborted) return false;
+      const res = await requestClip(current.sentences[i]);
+      if (token !== version.current || signal?.aborted) return false;
+      if (res.status === 404) {
+        try { await res.body?.cancel?.(); } catch {}
+        if (token !== version.current || signal?.aborted) return false;
+        clearAudioJob();
+        release(); setAudioProgress(0);
+        setError(it('Audio đã lưu không còn khả dụng. Hãy nhấn "Tạo audio Listening" để tạo lại.'));
+        return false;
+      }
+      if (!res.ok) await parseApiResponse(res);
+      if (!res.headers.get('content-type')?.includes('audio/')) throw new Error(it('TTS response không phải audio'));
+      const blob = await res.blob(); if (blob.size < 1000) throw new Error(it('MP3 rỗng'));
+      const decoded = await decodeSpeech(blob);
+      if (token !== version.current || signal?.aborted) return false;
+      const url = URL.createObjectURL(blob);
+      try {
+        const seconds = decoded.duration;
+        if (token !== version.current || signal?.aborted) { URL.revokeObjectURL(url); return false; }
+        resources.current.push({ url, blob, decoded, duration: seconds });
+        setAudioProgress(prev => Math.max(prev, i + 1));
+      } catch (e) { URL.revokeObjectURL(url); throw e; }
+    }
+    const joined=URL.createObjectURL(speechWav(resources.current.map(c=>c.decoded)));
+    if(token!==version.current||signal?.aborted){URL.revokeObjectURL(joined);return false;}
+    URL.revokeObjectURL(fullAudio.current);fullAudio.current=joined;setAudioUrl(joined);
+    setClips([...resources.current]);
+    return true;
+  };
+  const pollAudioJob = async (jobId, current, selectedVoices, token, signal, initialData = null, expectedFingerprint = null) => {
+    const deadline = Date.now() + 10 * 60 * 1000;
+    if (initialData) {
+      if (expectedFingerprint && initialData.fingerprint !== expectedFingerprint) {
+        clearAudioJob(); setAudioProgress(0);
+        return;
+      }
+      setAudioProgress(prev => Math.max(prev, Number(initialData.completed) || 0));
+      if (initialData.status === 'completed') {
+        const ok = await hydrateClips(current, selectedVoices, token, signal);
+        if (ok && token === version.current && !signal?.aborted) clearAudioJob();
+        return;
+      }
+      if (initialData.status === 'failed') {
+        clearAudioJob(); setAudioProgress(0);
+        throw new Error(`${initialData.error || it('Không tạo được audio')}. ${it('Hãy nhấn "Tạo audio Listening" để thử lại.')}`);
+      }
+      await sleepWithSignal(3000, signal);
+    }
+    while (Date.now() < deadline) {
+      if (token !== version.current || signal?.aborted) return;
+      let res;
+      try {
+        res = await fetchWithRetry(`/api/listening-image-audio?jobId=${encodeURIComponent(jobId)}`, { timeout: 15000, cache: 'no-store', signal }, 2);
+      } catch (e) {
+        if (signal?.aborted || token !== version.current) return;
+        await sleepWithSignal(5000, signal);
+        continue;
+      }
+      if (token !== version.current || signal?.aborted) return;
+      if (res.status === 404) {
+        clearAudioJob(); setAudioProgress(0);
+        const msg = await res.json().then(d => d?.error).catch(() => '');
+        throw new Error(`${msg || it('Job audio đã hết hạn hoặc không tồn tại')}. ${it('Hãy nhấn "Tạo audio Listening" để tạo lại.')}`);
+      }
+      const data = await parseApiResponse(res);
+      if (token !== version.current || signal?.aborted) return;
+      if (expectedFingerprint && data.fingerprint !== expectedFingerprint) {
+        clearAudioJob(); setAudioProgress(0);
+        return;
+      }
+      setAudioProgress(prev => Math.max(prev, Number(data.completed) || 0));
+      if (data.status === 'completed') {
+        const ok = await hydrateClips(current, selectedVoices, token, signal);
+        if (ok && token === version.current && !signal?.aborted) clearAudioJob();
+        return;
+      }
+      if (data.status === 'failed') {
+        clearAudioJob(); setAudioProgress(0);
+        throw new Error(`${data.error || it('Không tạo được audio')}. ${it('Hãy nhấn "Tạo audio Listening" để thử lại.')}`);
+      }
+      await sleepWithSignal(3000, signal);
+    }
+    throw new Error(it('Đang tạo audio trên server; tải lại trang để tiếp tục theo dõi.'));
+  };
+  const resumeMatchingAudioJob = async (current, selectedVoices) => {
+    if (!current?.sentences?.length) return false;
+    pollAbort.current?.abort();
+    const controller = new AbortController();
+    pollAbort.current = controller;
+    const { signal } = controller;
+    const token = ++version.current;
+    let expectedFingerprint = null;
+    try {
+      expectedFingerprint = await jobFingerprint(current, selectedVoices);
+    } catch {
+      return false;
+    }
+    if (!expectedFingerprint || signal.aborted || token !== version.current) return false;
+    let matchedJobId = null;
+    let initialData = null;
+    const storedJobId = await readAudioJob(current, selectedVoices, expectedFingerprint);
+    if (signal.aborted || token !== version.current) return false;
+    if (storedJobId) {
+      try {
+        const res = await fetchWithRetry(`/api/listening-image-audio?jobId=${encodeURIComponent(storedJobId)}`, { timeout: 15000, cache: 'no-store', signal }, 1);
+        if (signal.aborted || token !== version.current) return false;
+        if (res.status === 404) {
+          clearAudioJob();
+        } else {
+          const data = await parseApiResponse(res);
+          if (signal.aborted || token !== version.current) return false;
+          if (data?.fingerprint === expectedFingerprint) {
+            matchedJobId = storedJobId;
+            initialData = data;
+          } else {
+            clearAudioJob();
+          }
+        }
+      } catch {
+        if (signal.aborted || token !== version.current) return false;
+      }
+    }
+    if (!matchedJobId) {
+      try {
+        const res = await fetchWithRetry('/api/listening-image-audio?latest=1', { timeout: 15000, cache: 'no-store', signal }, 1);
+        if (signal.aborted || token !== version.current) return false;
+        if (res.ok) {
+          const data = await parseApiResponse(res);
+          if (signal.aborted || token !== version.current) return false;
+          const job = data?.job;
+          if (job?.jobId && job.fingerprint === expectedFingerprint) {
+            await writeAudioJob(job.jobId, current, selectedVoices, expectedFingerprint);
+            if (signal.aborted || token !== version.current) return false;
+            matchedJobId = job.jobId;
+            initialData = job;
+          }
+        }
+      } catch {
+        if (signal.aborted || token !== version.current) return false;
+      }
+    }
+    if (!matchedJobId) return false;
+    setAudioBusy(true); setError(''); setAudioProgress(0);
+    try {
+      await pollAudioJob(matchedJobId, current, selectedVoices, token, signal, initialData, expectedFingerprint);
+    } catch (e) {
+      if (!signal.aborted && token === version.current) setError(formatErrorMessage(e));
+    } finally {
+      if (!signal.aborted && token === version.current) setAudioBusy(false);
+    }
+    return true;
+  };
+  const startAudioJob = async (current = lesson, selectedVoices = voices) => {
+    if (!current?.sentences?.length) return;
+    pollAbort.current?.abort();
+    const controller = new AbortController();
+    pollAbort.current = controller;
+    const { signal } = controller;
+    const token = ++version.current;
+    setAudioBusy(true); setError(''); setAudioProgress(0);
+    try {
+      const expectedFingerprint = await jobFingerprint(current, selectedVoices).catch(() => null);
+      if (token !== version.current || signal.aborted) return;
+      const res = await fetchWithRetry('/api/listening-image-audio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sentences: current.sentences, voices: selectedVoices }),
+        timeout: 15000,
+        signal,
+      }, 0);
+      if (token !== version.current || signal.aborted) return;
+      const data = await parseApiResponse(res);
+      if (!data.jobId) throw new Error('Missing jobId');
+      if (expectedFingerprint && data.fingerprint !== expectedFingerprint) {
+        throw new Error(it('Audio job không khớp nội dung bài nghe.'));
+      }
+      if (token !== version.current || signal.aborted) return;
+      await writeAudioJob(data.jobId, current, selectedVoices, expectedFingerprint);
+      if (token !== version.current || signal.aborted) return;
+      await pollAudioJob(data.jobId, current, selectedVoices, token, signal, data, expectedFingerprint);
+    } catch (e) {
+      if (!signal.aborted && token === version.current) setError(formatErrorMessage(e));
+    } finally {
+      if (!signal.aborted && token === version.current) setAudioBusy(false);
+    }
+  };
   const analyze = async id => {
     setConfirm(false); setBusy(true); setError('');
-    try { const data = await pollLesson('listening-image', id ? { imageId: id, targetLang } : { targetLang }, d => setStage(d.stage)); const current = validateTranscript(data['listening-image']); setLesson(current); setVoices(dialogueVoices(current.sentences)); }
+    try { const data = await pollLesson('listening-image', id ? { imageId: id, targetLang } : { targetLang }, d => setStage(d.stage)); const current = validateTranscript(data['listening-image']); const nextVoices = dialogueVoices(current.sentences); setLesson(current); setVoices(nextVoices); resumeMatchingAudioJob(current, nextVoices).catch(() => {}); }
     catch (e) { setError(formatErrorMessage(e)); } finally { setBusy(false); }
   };
   useEffect(() => {
-    if(inputLesson)return () => {audio.current?.pause();version.current++; URL.revokeObjectURL(fullAudio.current);resources.current.forEach(c=>URL.revokeObjectURL(c.url));};
-    (historyEntry?Promise.resolve({session:{listening:historyEntry.lesson}}):fetch('/api/session?type=listening&targetLang='+encodeURIComponent(targetLang)).then(parseApiResponse)).then(data => { if (!loaded.current && data.session?.listening?.sentences?.length) { const restored=validateTranscript(data.session.listening); setLesson(restored);const restoredVoices=dialogueVoices(restored.sentences);setVoices(restoredVoices); !historyEntry && fetch('/api/session?type=previews&targetLang='+encodeURIComponent(targetLang)).then(parseApiResponse).then(p => { if (!loaded.current) setPreview(p.session?.lPreview || null); }).catch(() => {}); } }).catch(() => {});
+    if(inputLesson)return () => {pollAbort.current?.abort();audio.current?.pause();version.current++; URL.revokeObjectURL(fullAudio.current);resources.current.forEach(c=>URL.revokeObjectURL(c.url));};
+    let cancelled = false;
+    const mountToken = version.current;
+    (historyEntry?Promise.resolve({session:{listening:historyEntry.lesson}}):fetch('/api/session?type=listening&targetLang='+encodeURIComponent(targetLang)).then(parseApiResponse)).then(async data => {
+      if (cancelled || mountToken !== version.current || loaded.current) return;
+      if (data.session?.listening?.sentences?.length) {
+        const restored=validateTranscript(data.session.listening);
+        const restoredVoices=dialogueVoices(restored.sentences);
+        setLesson(restored);
+        setVoices(restoredVoices);
+        if (!historyEntry) {
+          fetch('/api/session?type=previews&targetLang='+encodeURIComponent(targetLang)).then(parseApiResponse).then(p => { if (!cancelled && !loaded.current) setPreview(p.session?.lPreview || null); }).catch(() => {});
+        }
+        await resumeMatchingAudioJob(restored, restoredVoices);
+      } else if (!historyEntry && !sessionStorage.getItem(pendingKey)) {
+        clearAudioJob();
+      }
+    }).catch(() => {});
     if (!historyEntry && sessionStorage.getItem(pendingKey)) { loaded.current = true; analyze(); }
-    return () => { version.current++; URL.revokeObjectURL(fullAudio.current); resources.current.forEach(c => URL.revokeObjectURL(c.url)); };
+    return () => { cancelled = true; pollAbort.current?.abort(); version.current++; URL.revokeObjectURL(fullAudio.current); resources.current.forEach(c => URL.revokeObjectURL(c.url)); };
   }, []);
   const chooseFiles = files => {
     if (!files.length) return;
     if (files.length>2 || files.some(file=>!['image/jpeg','image/png','image/webp'].includes(file.type)||!file.size||file.size>25*1024*1024)) {setError(it('Chọn tối đa 2 ảnh JPEG, PNG hoặc WebP, mỗi ảnh dưới 25 MB.'));return;}
-    version.current++;loaded.current=true;release();setAudioBusy(false);setAudioProgress(0);setError('');setPages(files);setCroppedPages([]);setPageIndex(0);setCrop(files.length===1?files[0]:null);
+    pollAbort.current?.abort();version.current++;loaded.current=true;release();setAudioBusy(false);setAudioProgress(0);setError('');setPages(files);setCroppedPages([]);setPageIndex(0);setCrop(files.length===1?files[0]:null);
   };
   const applyPage = async file => {
     setCrop(null);
@@ -73,7 +320,9 @@ export default function ListeningImage({onContextChange,historyEntry,clickableTe
     finally{setJoining(false);}
   };
   const stageFile = async file => {
+    pollAbort.current?.abort();
     const token = ++version.current; loaded.current = true; setAudioBusy(false); setAudioProgress(0);
+    clearAudioJob();
     release(); setLesson(null); setError(''); setConfirm(true); setUpload({ file, loading: true, id: null, size: file.size });
     const reader = new FileReader(); reader.onload = () => { if (token === version.current) setPreview(reader.result); }; reader.readAsDataURL(file);
     sessionStorage.removeItem(pendingKey);
@@ -84,35 +333,18 @@ export default function ListeningImage({onContextChange,historyEntry,clickableTe
       if (token === version.current) setUpload({ file, loading: false, id: data.id, size: data.size });
     } catch (e) { if (token === version.current) setUpload({ file, loading: false, error: formatErrorMessage(e), size: file.size }); }
   };
-  const createAudio = async (current = lesson, selectedVoices = voices, cacheOnly = false) => {
-    setAudioBusy(true); setError(''); setAudioProgress(0);
-    const token = ++version.current;
-    // Decode without HTMLAudio metadata probes: mobile browsers can reject detached probes.
-    try {
-      for (let i = resources.current.length; i < current.sentences.length; i++) {
-        if (token !== version.current) return;
-        const res = await fetchWithRetry('/api/listening', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ paragraph: spokenSentence(current.sentences[i]), cacheOnly, voice: selectedVoices[current.sentences[i].speaker] || "en-US-AriaNeural" }), timeout: 100000 }, 2, 1500);
-        if (token !== version.current) return;
-        if (!res.ok) await parseApiResponse(res);
-        if (!res.headers.get('content-type')?.includes('audio/')) throw new Error(it('TTS response không phải audio'));
-        const blob = await res.blob(); if (blob.size < 1000) throw new Error(it('MP3 rỗng'));
-        const decoded = await decodeSpeech(blob);
-        if (token !== version.current) return;
-        const url = URL.createObjectURL(blob);
-        try {
-          const seconds = decoded.duration;
-          if (token !== version.current) { URL.revokeObjectURL(url); return; }
-          resources.current.push({ url, blob, decoded, duration: seconds }); setAudioProgress(i + 1);
-        } catch (e) { URL.revokeObjectURL(url); throw e; }
-      }
-      const joined=URL.createObjectURL(speechWav(resources.current.map(c=>c.decoded)));
-      if(token!==version.current){URL.revokeObjectURL(joined);return;}
-      URL.revokeObjectURL(fullAudio.current);fullAudio.current=joined;setAudioUrl(joined);
-      setClips([...resources.current]);
-    } catch (e) { if (token === version.current) setError(formatErrorMessage(e)); } finally { if (token === version.current) setAudioBusy(false); }
-  };
-  useEffect(()=>{if(historyEntry&&lesson)createAudio(lesson,dialogueVoices(lesson.sentences),true);},[historyEntry,lesson?.sentences]);
-  useEffect(()=>{if(inputLesson){setLesson(inputLesson);setVoices({});if(autoGenerate)createAudio(inputLesson,{});}},[inputLesson]);
+  useEffect(()=>{
+    if(!inputLesson)return;
+    let cancelled=false;
+    const nextVoices={};
+    setLesson(inputLesson);
+    setVoices(nextVoices);
+    (async()=>{
+      const resumed=await resumeMatchingAudioJob(inputLesson,nextVoices);
+      if(!cancelled&&!resumed&&autoGenerate)await startAudioJob(inputLesson,nextVoices);
+    })().catch(()=>{});
+    return()=>{cancelled=true;pollAbort.current?.abort();version.current++;};
+  },[inputLesson]);
   const saveAudio = async () => {
     try {
       const text = lesson.sentences.map(s => `${s.en}\n${s.vi}`).join('\n\n');
@@ -155,7 +387,7 @@ export default function ListeningImage({onContextChange,historyEntry,clickableTe
       <span className="text-xs text-slate-500">{t("1–2 ảnh JPG, PNG, WebP · Tối đa 25 MB mỗi ảnh")}</span>
     </button>
     <div className="flex flex-wrap gap-3">
-      {(preview || lesson) && <button disabled={busy || joining || upload?.loading} onClick={() => { version.current++; loaded.current = true; release(); setLesson(null); setPreview(null); setUpload(null); setError(''); sessionStorage.removeItem(pendingKey); fetch('/api/session?type=listening&targetLang='+encodeURIComponent(targetLang), { method: 'DELETE' }).catch(() => {}); }} className="rounded-xl bg-slate-800 px-4 py-3 disabled:opacity-50">{t('Xóa bài')}</button>}
+      {(preview || lesson) && <button disabled={busy || joining || upload?.loading} onClick={() => { pollAbort.current?.abort(); version.current++; loaded.current = true; clearAudioJob(); release(); setAudioBusy(false); setAudioProgress(0); setLesson(null); setPreview(null); setUpload(null); setError(''); sessionStorage.removeItem(pendingKey); fetch('/api/session?type=listening&targetLang='+encodeURIComponent(targetLang), { method: 'DELETE' }).catch(() => {}); }} className="rounded-xl bg-slate-800 px-4 py-3 disabled:opacity-50">{t('Xóa bài')}</button>}
     </div>
     {preview && <img src={preview} alt={it("Ảnh bài Listening")} className="mx-auto max-h-72 max-w-full rounded-xl" />}
     {upload?.id && !lesson && !busy && <button onClick={() => analyze(upload.id)} className="w-full rounded-xl bg-teal-600 p-3">{t("Phân tích ảnh đã lưu")}</button>}
@@ -164,8 +396,8 @@ export default function ListeningImage({onContextChange,historyEntry,clickableTe
     {error && <div role="alert" className="whitespace-pre-wrap break-words rounded-xl bg-red-950 p-3 text-sm text-red-200">{error}</div>}
     {lesson && <div className="space-y-4 rounded-3xl border border-white/10 bg-slate-950 p-3 sm:p-5">
       {inputLesson?<h3 className="font-bold text-teal-200">{lesson.title}</h3>:<ListeningTitle title={lesson.title} id={historyEntry?.id} onSaved={title=>setLesson(current=>({...current,title}))} />}
-      {!!Object.keys(voices).length && <div className="space-y-2 rounded-xl bg-slate-900 p-3"><p className="text-sm text-teal-200">{t("Giọng từng nhân vật · US")}</p><p className="text-xs text-slate-400">{it('Chưa rõ giới tính: gán giọng khác nhau, không đoán từ tên. Tên chỉ hiện trong transcript, không đọc thành tiếng.')}</p>{Object.entries(voices).map(([name,voice])=><label key={name} className="flex items-center justify-between gap-3 text-sm"><span className="min-w-0 break-words text-slate-300">{name}</span><select aria-label={`${it('Giọng ')}${name}`} disabled={audioBusy||busy} value={voice} onChange={e=>{version.current++;release();setVoices(current=>({...current,[name]:e.target.value}));}} className="min-h-11 rounded-lg bg-slate-800 px-2 text-teal-100">{speakerVoices.map(v=><option key={v.id} value={v.id}>{v.label}</option>)}</select></label>)}</div>}
-      {!clips.length && <button disabled={audioBusy} onClick={() => createAudio()} className="rounded-xl bg-teal-600 p-3 disabled:opacity-50">{audioBusy ? `${it('Đang tạo MP3 ')}${audioProgress}/${lesson.sentences.length}${it(' câu…')}` : resources.current.length ? t("Thử lại các câu chưa tạo") : t("Tạo audio Listening")}</button>}
+      {!!Object.keys(voices).length && <div className="space-y-2 rounded-xl bg-slate-900 p-3"><p className="text-sm text-teal-200">{t("Giọng từng nhân vật · US")}</p><p className="text-xs text-slate-400">{it('Chưa rõ giới tính: gán giọng khác nhau, không đoán từ tên. Tên chỉ hiện trong transcript, không đọc thành tiếng.')}</p>{Object.entries(voices).map(([name,voice])=><label key={name} className="flex items-center justify-between gap-3 text-sm"><span className="min-w-0 break-words text-slate-300">{name}</span><select aria-label={`${it('Giọng ')}${name}`} disabled={audioBusy||busy} value={voice} onChange={e=>{pollAbort.current?.abort();version.current++;clearAudioJob();release();setAudioBusy(false);setAudioProgress(0);setError('');setVoices(current=>({...current,[name]:e.target.value}));}} className="min-h-11 rounded-lg bg-slate-800 px-2 text-teal-100">{speakerVoices.map(v=><option key={v.id} value={v.id}>{v.label}</option>)}</select></label>)}</div>}
+      {!clips.length && <button disabled={audioBusy} onClick={() => startAudioJob()} className="rounded-xl bg-teal-600 p-3 disabled:opacity-50">{audioBusy ? `${it('Đang tạo MP3 ')}${audioProgress}/${lesson.sentences.length}${it(' câu…')}` : resources.current.length ? t("Thử lại các câu chưa tạo") : t("Tạo audio Listening")}</button>}
       <ListeningPlayback sentences={lesson.sentences} index={index} ready={clips.length} paragraphView={paragraphView} setParagraphView={setParagraphView} lyricsRef={lyricsRef} clickableText={clickableText} selectSentence={selectSentence} audio={audio} audioUrl={audioUrl} repeat={repeat} setRepeat={setRepeat} speed={speed} setSpeed={setSpeed} total={total} elapsed={elapsed} seek={seek} updateTime={updateTime} playing={playing} setPlaying={setPlaying} setError={setError} title={lesson.title}>        <details className="border-t border-white/5 pt-3 text-sm text-slate-400">
           <summary className="cursor-pointer text-center hover:text-teal-200">{t('Tải file & thông tin')}</summary>
           <div className="mt-3 flex flex-wrap gap-2"><button onClick={saveAudio} className="rounded-lg bg-slate-800 px-3 py-2 text-teal-200">{t("MP3 + lời nhúng")}</button><button onClick={() => download(new Blob([measuredLrc(lesson.sentences, clips.map(c => c.duration))], { type: 'text/plain;charset=utf-8' }), 'listening.lrc')} className="rounded-lg bg-slate-800 px-3 py-2 text-teal-200">Lyrics LRC</button></div>

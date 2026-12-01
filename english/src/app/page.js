@@ -4,8 +4,9 @@ import OxfordPronunciation from "./OxfordPronunciation";
 import PronunciationRecorder from "./PronunciationRecorder";
 import { prioritizeWords } from "../lib/vocab-game.mjs";
 import { normalizeGrammarAnswer } from "../lib/grammar/answers";
+import { grammarTargets, highlightedParts } from "../lib/grammar/highlight.mjs";
 import { fetchWithRetry, parseApiResponse, formatErrorMessage, pollLesson } from "./fetch-helper";
-import { useState, useRef, useCallback, useEffect } from "react";
+import { Fragment, useState, useRef, useCallback, useEffect } from "react";
 import LookupLanguage from "./LookupLanguage";
 import { useLanguage } from "./LanguageContext";
 import ImageCrop from "./ImageCrop";
@@ -17,6 +18,7 @@ import ListeningImage from "./ListeningImage";
 import ListeningHistory from "./ListeningHistory";
 import Writing from "./Writing";
 import IeltsWriting from "./IeltsWriting";
+import IeltsSpeaking from "./IeltsSpeaking";
 import SpeakBtn from "./SpeakBtn";
 import ChatWordsNotice from './ChatWordsNotice';
 import FeatureNotice from "./FeatureNotice";
@@ -27,6 +29,7 @@ import ListeningText from "./ListeningText";
 import ListeningSpotify from "./ListeningSpotify";
 import BusinessPractice from "./BusinessPractice";
 import MyWords, { rememberEnglish } from "./MyWords";
+import AiStudy from "./AiStudy";
 import { meanings, complete } from "../lib/lookup/local";
 import { translatePage } from "../lib/lookup/page-ui.mjs";
 
@@ -99,6 +102,7 @@ export default function Home() {
   const skipVocabRestore = useRef(false);
   const [listeningSource,setListeningSource]=useState("image");
   const [listeningEntry,setListeningEntry]=useState(null);
+  const [aiStudyOpen, setAiStudyOpen] = useState(false);
   const [textChatContext,setTextChatContext]=useState(null);
   const [audioChatContext,setAudioChatContext]=useState(null),[imageChatContext,setImageChatContext]=useState(null);
 
@@ -109,6 +113,14 @@ export default function Home() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [lookup, setLookup] = useState(null);
+  const lookupDialogRef = useRef(null);
+  useEffect(() => {
+    const dialog = lookupDialogRef.current;
+    if (lookup && dialog && !dialog.open && typeof dialog.showModal === "function") {
+      dialog.showModal();
+      dialog.querySelector('[aria-label="Đóng"]')?.focus();
+    }
+  }, [Boolean(lookup)]);
   const [quickQuery, setQuickQuery] = useState("");
   const [suggestions, setSuggestions] = useState([]);
   const [suggestOpen, setSuggestOpen] = useState(false);
@@ -706,11 +718,15 @@ export default function Home() {
     return <button onClick={(e) => { e.stopPropagation(); copyText(text); setCopied(true); setTimeout(() => setCopied(false), 1500); }} className="ml-1 inline-flex shrink-0 items-center rounded px-1 py-0.5 text-xs text-slate-500 hover:bg-slate-800 hover:text-slate-300" title="Copy">{copied ? "✓" : "📋"}</button>;
   };
 
-  const clickableText = (text = "") => <span data-lookup-context={text} className="select-text" style={{ WebkitUserSelect: "text", userSelect: "text", WebkitTouchCallout: "default" }}>{text.split(/(\b[A-Za-z]+(?:['-][A-Za-z]+)*\b)/g).map((part, index) =>
-    /^[A-Za-z]+(?:['-][A-Za-z]+)*$/.test(part)
-      ? <span key={index} role="button" tabIndex={0} onClick={() => { lookupWord(part, text); }} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); lookupWord(part, text); } }} className="cursor-pointer hover:rounded hover:bg-sky-900/70 hover:text-sky-200 focus:bg-sky-900/70 focus:outline-none">{part}</span>
-      : part
-  )}</span>;
+  const clickableText = (text = "", targets, lookupContext = text) => {
+    if (typeof text !== "string") return null;
+    const words = part => part.split(/(\b[A-Za-z]+(?:['-][A-Za-z]+)*\b)/g).map((word, index) =>
+      /^[A-Za-z]+(?:['-][A-Za-z]+)*$/.test(word)
+        ? <span key={index} role="button" tabIndex={0} onClick={() => lookupWord(word, lookupContext)} onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); lookupWord(word, lookupContext); } }} className="cursor-pointer hover:rounded hover:bg-sky-900/70 hover:text-sky-200 focus:bg-sky-900/70 focus:outline-none">{word}</span>
+        : word
+    );
+    return <span data-lookup-context={text} className="select-text" style={{ WebkitUserSelect: "text", userSelect: "text", WebkitTouchCallout: "default" }}>{targets?.length && Array.isArray(targets) ? highlightedParts(text, targets).map(({text: part, matched}, index) => matched ? <mark key={index} className="rounded bg-amber-400/30 text-inherit">{words(part)}</mark> : <Fragment key={index}>{words(part)}</Fragment>) : words(text)}</span>;
+  };
 
   const renderContrastTip = (raw, examples) => <ContrastTip raw={raw} examples={examples} clickableText={clickableText} CopyBtn={CopyBtn} />;
 
@@ -858,13 +874,34 @@ export default function Home() {
       {saveError && <p role="alert" className="mb-2 text-xs text-red-300">{saveError}</p>}
       <Account />
       {/* Main skill navigation stays English in every current/future locale. Do not translate these labels or wrap them in t(). */}
-      <div role="navigation" aria-label={t("Chọn kỹ năng")} className="flex gap-2 mb-3 sm:mb-6 overflow-x-auto whitespace-nowrap pb-2 [&>button]:shrink-0">
-        <button onClick={() => setMode("vocab")} className={`rounded-xl px-3 py-2 sm:px-5 sm:py-2.5 text-sm font-semibold transition-colors ${mode === "vocab" ? "bg-blue-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"}`}>📖 Vocabulary</button>
-        <button onClick={() => setMode("grammar")} className={`rounded-xl px-3 py-2 sm:px-5 sm:py-2.5 text-sm font-semibold transition-colors ${mode === "grammar" ? "bg-purple-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"}`}>📐 Grammar</button>
-        <button onClick={() => setMode("writing")} className={`rounded-xl px-3 py-2 sm:px-5 sm:py-2.5 text-sm font-semibold transition-colors ${mode === "writing" ? "bg-emerald-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"}`}>✍️ Writing</button>
-        <button onClick={() => setMode("listening")} className={`rounded-xl px-3 py-2 sm:px-5 sm:py-2.5 text-sm font-semibold transition-colors ${mode === "listening" ? "bg-teal-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"}`}><span aria-hidden="true">🎧</span> Listening</button>
-        <button onClick={() => setMode("my-words")} className={`rounded-xl px-3 py-2 sm:px-5 sm:py-2.5 text-sm font-semibold transition-colors ${mode === "my-words" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"}`}><span aria-hidden="true">📚</span> My Words</button>
+      <div className="mb-3 sm:mb-6 flex items-start gap-2">
+        <div role="navigation" aria-label={t("Chọn kỹ năng")} className="flex min-w-0 flex-1 gap-2 overflow-x-auto whitespace-nowrap pb-2 [&>button]:shrink-0">
+          <button onClick={() => setMode("vocab")} className={`rounded-xl px-3 py-2 sm:px-5 sm:py-2.5 text-sm font-semibold transition-colors ${mode === "vocab" ? "bg-blue-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"}`}>📖 Vocabulary</button>
+          <button onClick={() => setMode("grammar")} className={`rounded-xl px-3 py-2 sm:px-5 sm:py-2.5 text-sm font-semibold transition-colors ${mode === "grammar" ? "bg-purple-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"}`}>📐 Grammar</button>
+          <button onClick={() => setMode("writing")} className={`rounded-xl px-3 py-2 sm:px-5 sm:py-2.5 text-sm font-semibold transition-colors ${mode === "writing" ? "bg-emerald-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"}`}>✍️ Writing</button>
+          <button onClick={() => setMode("listening")} className={`rounded-xl px-3 py-2 sm:px-5 sm:py-2.5 text-sm font-semibold transition-colors ${mode === "listening" ? "bg-teal-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"}`}><span aria-hidden="true">🎧</span> Listening</button>
+          <button onClick={() => setMode("ielts-speaking")} className={`rounded-xl px-3 py-2 sm:px-5 sm:py-2.5 text-sm font-semibold transition-colors ${mode === "ielts-speaking" ? "bg-rose-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"}`}><span aria-hidden="true">🎤</span> IELTS Speaking</button>
+          <button onClick={() => setMode("my-words")} className={`rounded-xl px-3 py-2 sm:px-5 sm:py-2.5 text-sm font-semibold transition-colors ${mode === "my-words" ? "bg-indigo-600 text-white" : "bg-slate-800 text-slate-400 hover:text-white"}`}><span aria-hidden="true">📚</span> My Words</button>
+        </div>
+        <button
+          type="button"
+          onClick={() => setAiStudyOpen(true)}
+          aria-label="AI Study"
+          className="group shrink-0 inline-flex items-start justify-center sm:inline-block w-11 h-11 sm:w-auto sm:h-auto rounded-xl bg-transparent sm:bg-sky-600 p-0 sm:px-5 sm:py-2.5 text-sm font-semibold text-white transition-colors sm:hover:bg-sky-500 whitespace-nowrap"
+        >
+          <span
+            aria-hidden="true"
+            className="sm:hidden flex items-center w-full h-9 overflow-hidden rounded-xl bg-sky-600 transition-colors group-hover:bg-sky-500"
+          >
+            <span className="ai-study-ticker-track">
+              <span className="ai-study-ticker-icon">✨</span>
+              <span className="ai-study-ticker-text">AI tự học</span>
+            </span>
+          </span>
+          <span aria-hidden="true" className="hidden sm:inline">✨</span><span className="hidden sm:inline"> AI Study</span>
+        </button>
       </div>
+      <AiStudy open={aiStudyOpen} onClose={() => setAiStudyOpen(false)} />
 
       {mode === "my-words" && <MyWords onLookup={word => lookupWord(word, "", false)} />}
 
@@ -1357,19 +1394,19 @@ export default function Home() {
                   <span className="shrink-0 flex h-8 w-8 items-center justify-center rounded-full bg-purple-600 text-sm font-bold">{ri + 1}</span>
                   <div className="flex-1">
                     <div className="text-xs font-semibold uppercase tracking-wide text-purple-400">{r.stepTitle || `Bước ${ri + 3}: Công thức`}</div>
-                    <div className="mt-1 break-words text-base font-bold text-purple-300">{clickableText(r.rule)}<CopyBtn text={r.rule} /></div>
-                    <div className="mt-2 text-sm leading-relaxed text-slate-300">{r.ruleVietnamese}<SpeakViBtn text={r.ruleVietnamese} /></div>
+                    <div className="mt-1 break-words text-base font-bold text-purple-300">{clickableText(r.rule, grammarTargets(r.rule, r.examples))}<CopyBtn text={r.rule} /></div>
+                    <div className="mt-2 text-sm leading-relaxed text-slate-300">{highlightedParts(typeof r.ruleVietnamese === "string" ? r.ruleVietnamese : "", grammarTargets(r.rule, r.examples)).map((part, pi) => part.matched ? <mark key={pi} className="rounded bg-amber-400/30 text-inherit">{part.text}</mark> : <Fragment key={pi}>{part.text}</Fragment>)}<SpeakViBtn text={r.ruleVietnamese} /></div>
                   </div>
                 </div>
-                {r.examples?.length > 0 && (
+                {Array.isArray(r.examples) && r.examples.length > 0 && (
                   <div className="mt-4 space-y-3 sm:pl-11">
                     {r.examples.map((ex, ei) => (
                       <div key={ei} className="rounded-lg bg-slate-950 border border-slate-800 p-3">
                         <div className="flex flex-wrap items-start gap-1 break-words text-sm text-slate-200">
-                          <span>🔹</span><span>{clickableText(ex.english)}</span><CopyBtn text={ex.english} />
-                          <SpeakBtn text={ex.english} className="ml-1 shrink-0 text-xs text-slate-500 hover:text-slate-300">🔊</SpeakBtn>
+                          <span>🔹</span>{clickableText(typeof ex?.english === "string" ? ex.english : "", grammarTargets(r.rule, [ex]))}<CopyBtn text={typeof ex?.english === "string" ? ex.english : ""} />
+                          <SpeakBtn text={typeof ex?.english === "string" ? ex.english : ""} className="ml-1 shrink-0 text-xs text-slate-500 hover:text-slate-300">🔊</SpeakBtn>
                         </div>
-                        <div className="mt-1 break-words pl-5 text-sm italic text-slate-400">{ex.vietnamese}<SpeakViBtn text={ex.vietnamese} /></div>
+                        <div className="mt-1 break-words pl-5 text-sm italic text-slate-400">{ex?.vietnamese}<SpeakViBtn text={ex?.vietnamese} /></div>
                       </div>
                     ))}
                   </div>
@@ -1719,16 +1756,23 @@ export default function Home() {
         </div>
 
         <div role="tabpanel" hidden={writingSubTab !== "ielts"}>
-          <IeltsWriting onGuideChange={setIeltsGuide} />
+          <IeltsWriting onGuideChange={setIeltsGuide} clickableText={clickableText} />
         </div>
       </>}
 
       <div hidden={mode !== "listening"}><ListeningHistory onSelect={entry=>{setListeningEntry(entry);setListeningSource(entry.source);}} /><div className="mb-4 flex gap-2 overflow-x-auto">{[["image","Ảnh bài nghe"],["audio","File audio"],["text","Văn bản"],["spotify","Spotify"]].map(([value,label])=><button key={value} onClick={()=>{document.querySelectorAll("audio").forEach(player=>player.pause());if(value==="text")setListeningEntry(null);setListeningSource(value);}} className={`min-h-11 shrink-0 min-w-[140px] flex-1 rounded-xl px-4 text-sm font-semibold ${listeningSource===value?"bg-teal-600 text-white":"bg-slate-800 text-slate-400"}`}>{ptext(label)}</button>)}</div><div hidden={listeningSource!=="image"}><ListeningImage key={listeningEntry?.id||"current-image"} historyEntry={listeningEntry?.source==="image"?listeningEntry:null} onContextChange={setImageChatContext} clickableText={clickableText} /></div><div hidden={listeningSource!=="text"}><ListeningText historyEntry={listeningEntry?.source==="text"?listeningEntry:null} onContextChange={setTextChatContext} clickableText={clickableText} /></div><div hidden={listeningSource!=="spotify"}>{listeningSource==="spotify"&&<ListeningSpotify/>}</div><div hidden={listeningSource!=="audio"}><ListeningAudio key={listeningEntry?.id||"current-audio"} historyEntry={listeningEntry?.source==="audio"?listeningEntry:null} onContextChange={setAudioChatContext} clickableText={clickableText} /></div></div>
 
+      <div hidden={mode !== "ielts-speaking"}>
+        <IeltsSpeaking clickableText={clickableText} />
+      </div>
+
       {/* Lookup modal */}
-      <LessonChat context={{ mode, ...(mode === "listening" ? {source:listeningSource} : {}), ...(mode === "writing" ? { writingTrack: writingSubTab } : {}), lesson: mode === "listening" ? (listeningSource === "text" ? textChatContext : listeningSource === "audio" ? audioChatContext : listeningSource === "image" ? imageChatContext : null) : mode === "grammar" ? grammar : mode === "writing" ? (writingSubTab === "ielts" ? ieltsGuide : writing) : words, practice: mode === "listening" ? null : mode === "grammar" ? gPractice : practice, translation: mode === "listening" ? null : quickResult, wordLookup: mode !== "listening" && lookup && !lookup.loading && !lookup.error ? lookup : null }} />
+      <div hidden={mode === "ielts-speaking"}>
+        <LessonChat context={{ mode, ...(mode === "listening" ? {source:listeningSource} : {}), ...(mode === "writing" ? { writingTrack: writingSubTab } : {}), lesson: mode === "listening" ? (listeningSource === "text" ? textChatContext : listeningSource === "audio" ? audioChatContext : listeningSource === "image" ? imageChatContext : null) : mode === "grammar" ? grammar : mode === "writing" ? (writingSubTab === "ielts" ? ieltsGuide : writing) : words, practice: mode === "listening" ? null : mode === "grammar" ? gPractice : practice, translation: mode === "listening" ? null : quickResult, wordLookup: mode !== "listening" && lookup && !lookup.loading && !lookup.error ? lookup : null }} />
+      </div>
       {lookup && (
-        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 p-3" onClick={() => setLookup(null)}>
+        <dialog ref={lookupDialogRef} aria-label="Từ điển" onCancel={e => { e.preventDefault(); e.currentTarget.close(); setLookup(null); }} onClick={e => { if (e.target === e.currentTarget) { e.currentTarget.close(); setLookup(null); } }} className="fixed inset-0 m-0 h-dvh w-screen max-h-none max-w-none overflow-visible border-0 bg-transparent p-0 text-inherit backdrop:bg-transparent">
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 p-3" onClick={e => { e.currentTarget.closest("dialog")?.close(); setLookup(null); }}>
           <div className="max-h-[85dvh] overflow-y-auto w-full max-w-md rounded-t-2xl sm:rounded-2xl border border-slate-600 bg-slate-900 p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-start justify-between gap-3">
               <div data-testid="lookup-word-header" className="flex min-w-0 flex-wrap items-center gap-2">
@@ -1740,7 +1784,7 @@ export default function Home() {
                   <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5 shrink-0"><path d="M6 9a6 6 0 0 1 12 0c0 3-1.5 4.3-3.3 5.7-1.2.9-1.4 2-1.8 3.2A3 3 0 0 1 7 17"/><path d="M9 9a3 3 0 0 1 6 0c0 1.6-1 2.3-2 3l-1 1"/><path d="M9 9v3"/></svg>
                   <span>{lookup.practice ? ptext("Thu gọn") : ptext("Luyện nói")}</span>
                 </button>
-              <button onClick={() => setLookup(null)} className="rounded-lg px-2 py-1 text-slate-400 hover:bg-slate-800 hover:text-white" aria-label="Đóng">✕</button>
+              <button onClick={e => { e.currentTarget.closest("dialog")?.close(); setLookup(null); }} className="rounded-lg px-2 py-1 text-slate-400 hover:bg-slate-800 hover:text-white" aria-label="Đóng">✕</button>
               </div>
             </div>
             {lookup.typoOf && lookup.typoOf.toLowerCase() !== lookup.word.toLowerCase() && (
@@ -1764,6 +1808,7 @@ export default function Home() {
             </>}
           </div>
         </div>
+        </dialog>
       )}
     </div>
   );

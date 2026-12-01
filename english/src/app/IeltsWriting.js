@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useLanguage } from "./LanguageContext";
 import { translatePage } from "../lib/lookup/page-ui.mjs";
 import IeltsWritingPractice from "./IeltsWritingPractice";
+import ImageCrop from "./ImageCrop";
 import SpeakBtn from "./SpeakBtn";
 
 const MAX_BYTES = 5 * 1024 * 1024;
@@ -99,7 +100,7 @@ const sleepAbortable = (ms, signal) =>
     signal?.addEventListener("abort", onAbort, { once: true });
   });
 
-export default function IeltsWriting({ onGuideChange }) {
+export default function IeltsWriting({ onGuideChange, clickableText }) {
   const { targetLang } = useLanguage();
   const ptext = (text) => translatePage(text, targetLang);
   const vtext = (vi, en) => ptext(targetLang?.startsWith("vi") ? vi : en);
@@ -129,12 +130,43 @@ export default function IeltsWriting({ onGuideChange }) {
   const prefsSaveSeqRef = useRef(0);
   const taskUploadRef = useRef(null);
   const vocabUploadRef = useRef(null);
+  const taskUploadAbortRef = useRef(null);
+  const vocabUploadAbortRef = useRef(null);
+  const taskUploadSeqRef = useRef(0);
+  const vocabUploadSeqRef = useRef(0);
+  const currentTaskFileRef = useRef(null);
+  const currentVocabFileRef = useRef(null);
+
+  const cacheVersion = useRef({ task: 0, vocabulary: 0 });
+  const [cachedTask, setCachedTask] = useState(null);
+  const [cachedVocab, setCachedVocab] = useState(null);
+  const [cacheText, setCacheText] = useState(null);
+  const [cacheVocabPending, setCacheVocabPending] = useState(false);
+  const [vocabChoice, setVocabChoice] = useState(null);
+  const lang = targetLang || "vi";
+  const currentSnapshot = cacheText?.lang === lang ? cacheText.id : undefined;
+  const sameSnapshot = (image) => image?.lang === lang && (currentSnapshot === undefined || image.id === currentSnapshot);
+  const restoredTask = sameSnapshot(cachedTask) ? cachedTask : null;
+  const restoredVocab = sameSnapshot(cachedVocab) && (!restoredTask || cachedVocab.id === restoredTask.id) ? cachedVocab : null;
+
+  const discardCachedImage = (kind) => {
+    cacheVersion.current[kind]++;
+    if (kind === "task") setCachedTask(null);
+    else {
+      setCachedVocab(null);
+      setCacheVocabPending(false);
+    }
+  };
 
   const [file, setFile] = useState(null);
   const [previewUrl, setPreviewUrl] = useState(null);
+  const [taskUploadState, setTaskUploadState] = useState({ status: "idle", error: null });
   const [vocabEnabled, setVocabEnabled] = useState(false);
+  const hasVocabulary = vocabChoice ?? (Boolean(restoredVocab) || vocabEnabled);
   const [vocabFile, setVocabFile] = useState(null);
   const [vocabPreviewUrl, setVocabPreviewUrl] = useState(null);
+  const [vocabUploadState, setVocabUploadState] = useState({ status: "idle", error: null });
+  const [cropSession, setCropSession] = useState(null);
   const [savedVocabImageId, setSavedVocabImageId] = useState(null);
   const [removeSavedVocabImage, setRemoveSavedVocabImage] = useState(false);
   const [vocabPrompt, setVocabPrompt] = useState("");
@@ -230,6 +262,38 @@ export default function IeltsWriting({ onGuideChange }) {
     };
   }, []);
 
+  const validateImageFile = (nextFile, kind) => {
+    if (!nextFile) return null;
+    if (nextFile.type && !ALLOWED_TYPES.has(nextFile.type.toLowerCase())) {
+      return kind === "task"
+        ? ptext("Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.")
+        : vtext("Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.", "Only JPEG, PNG, or WebP images are supported.");
+    }
+    if (nextFile.size <= 0 || nextFile.size > MAX_BYTES) {
+      return kind === "task"
+        ? ptext("Ảnh phải có dung lượng tối đa 5 MiB.")
+        : vtext("Ảnh phải có dung lượng tối đa 5 MiB.", "Image must be at most 5 MiB.");
+    }
+    return null;
+  };
+
+  const getSlotControl = (kind) =>
+    kind === "task"
+      ? {
+          cacheRef: taskUploadRef,
+          abortRef: taskUploadAbortRef,
+          seqRef: taskUploadSeqRef,
+          fileRef: currentTaskFileRef,
+          setUploadState: setTaskUploadState,
+        }
+      : {
+          cacheRef: vocabUploadRef,
+          abortRef: vocabUploadAbortRef,
+          seqRef: vocabUploadSeqRef,
+          fileRef: currentVocabFileRef,
+          setUploadState: setVocabUploadState,
+        };
+
   const getCachedUploadId = (cacheRef, targetFile, kind) => {
     const cached = cacheRef.current;
     if (
@@ -245,10 +309,34 @@ export default function IeltsWriting({ onGuideChange }) {
     return null;
   };
 
-  const ensureUploadedImage = async (targetFile, kind, cacheRef, signal) => {
-    const reused = getCachedUploadId(cacheRef, targetFile, kind);
-    if (reused) return reused;
+  const invalidateSlotUpload = (kind, nextState = { status: "idle", error: null }) => {
+    const { cacheRef, abortRef: slotAbortRef, seqRef, setUploadState } = getSlotControl(kind);
+    seqRef.current += 1;
+    slotAbortRef.current?.abort();
+    slotAbortRef.current = null;
+    cacheRef.current = null;
+    setUploadState(nextState);
+  };
 
+  const markSlotExpired = (kind, targetFile, message) => {
+    const { cacheRef, abortRef: slotAbortRef, seqRef, fileRef: currentFileRef, setUploadState } = getSlotControl(kind);
+    if (targetFile && currentFileRef.current !== targetFile) return;
+    seqRef.current += 1;
+    slotAbortRef.current?.abort();
+    slotAbortRef.current = null;
+    cacheRef.current = null;
+    setUploadState({
+      status: "error",
+      error:
+        message ||
+        vtext(
+          "Ảnh tạm đã hết hạn. Nhấn tải lên lại để tiếp tục.",
+          "Staged upload expired. Click retry upload to continue."
+        ),
+    });
+  };
+
+  const uploadImageRequest = async (targetFile, kind, signal) => {
     const fd = new FormData();
     fd.append("kind", kind);
     fd.append("image", targetFile);
@@ -270,8 +358,84 @@ export default function IeltsWriting({ onGuideChange }) {
         data?.error || vtext("Tải ảnh lên thất bại. Vui lòng thử lại.", "Image upload failed. Please try again.")
       );
     }
-    cacheRef.current = { file: targetFile, kind, imageId: data.imageId, uploadedAt: Date.now() };
     return data.imageId;
+  };
+
+  const stageSlotUpload = async (targetFile, kind) => {
+    if (!targetFile) return null;
+    const { cacheRef, abortRef: slotAbortRef, seqRef, setUploadState } = getSlotControl(kind);
+    const seq = ++seqRef.current;
+    slotAbortRef.current?.abort();
+    const controller = new AbortController();
+    slotAbortRef.current = controller;
+    cacheRef.current = null;
+    setUploadState({ status: "pending", error: null });
+
+    try {
+      const imageId = await uploadImageRequest(targetFile, kind, controller.signal);
+      if (seq !== seqRef.current || controller.signal.aborted) return null;
+      cacheRef.current = { file: targetFile, kind, imageId, uploadedAt: Date.now() };
+      setUploadState({ status: "ready", error: null });
+      return imageId;
+    } catch (err) {
+      if (err?.name === "AbortError" || seq !== seqRef.current || controller.signal.aborted) return null;
+      cacheRef.current = null;
+      setUploadState({
+        status: "error",
+        error: err?.message || vtext("Tải ảnh lên thất bại. Vui lòng thử lại.", "Image upload failed. Please try again."),
+      });
+      return null;
+    } finally {
+      if (slotAbortRef.current === controller) slotAbortRef.current = null;
+    }
+  };
+
+  const ensureUploadedImage = async (targetFile, kind, cacheRef, signal) => {
+    const reused = getCachedUploadId(cacheRef, targetFile, kind);
+    if (reused) return reused;
+
+    const { abortRef: slotAbortRef, seqRef, setUploadState } = getSlotControl(kind);
+    if (slotAbortRef.current) {
+      throw new Error(
+        vtext("Ảnh đang được tải lên. Vui lòng đợi hoàn tất.", "Image upload is still in progress. Please wait.")
+      );
+    }
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+
+    const seq = ++seqRef.current;
+    const slotController = new AbortController();
+    slotAbortRef.current = slotController;
+    const onParentAbort = () => slotController.abort();
+    signal?.addEventListener("abort", onParentAbort, { once: true });
+    setUploadState({ status: "pending", error: null });
+
+    try {
+      const imageId = await uploadImageRequest(targetFile, kind, slotController.signal);
+      if (seq !== seqRef.current || slotController.signal.aborted || signal?.aborted) {
+        throw new DOMException("Aborted", "AbortError");
+      }
+      cacheRef.current = { file: targetFile, kind, imageId, uploadedAt: Date.now() };
+      setUploadState({ status: "ready", error: null });
+      return imageId;
+    } catch (err) {
+      const isAborted = err?.name === "AbortError" || slotController.signal.aborted || signal?.aborted;
+      if (seq === seqRef.current) {
+        cacheRef.current = null;
+        setUploadState({
+          status: "error",
+          error: isAborted
+            ? vtext(
+                "Tải ảnh bị gián đoạn. Nhấn tải lên lại để tiếp tục.",
+                "Image upload was interrupted. Click retry upload to continue."
+              )
+            : err?.message || vtext("Tải ảnh lên thất bại. Vui lòng thử lại.", "Image upload failed. Please try again."),
+        });
+      }
+      throw err;
+    } finally {
+      signal?.removeEventListener("abort", onParentAbort);
+      if (slotAbortRef.current === slotController) slotAbortRef.current = null;
+    }
   };
 
   const markPrefsEdited = ({ formatDraft = false } = {}) => {
@@ -302,7 +466,15 @@ export default function IeltsWriting({ onGuideChange }) {
   };
 
   const handleSavePreferences = async () => {
-    if (!prefsLoaded || prefsLoading || prefsSaving) return;
+    const replacingVocabSelected = Boolean(vocabEnabled && vocabFile);
+    if (
+      !prefsLoaded ||
+      prefsLoading ||
+      prefsSaving ||
+      (replacingVocabSelected && vocabUploadState.status !== "ready")
+    ) {
+      return;
+    }
     const editVer = prefsEditVersionRef.current;
     const saveSeq = ++prefsSaveSeqRef.current;
     const trimmedName = formatName.trim();
@@ -410,7 +582,7 @@ export default function IeltsWriting({ onGuideChange }) {
       if (saveSeq !== prefsSaveSeqRef.current || controller.signal.aborted) return;
       if (!res.ok) {
         if (replacingVocabFile && UPLOAD_EXPIRED_RE.test(String(data?.error || ""))) {
-          vocabUploadRef.current = null;
+          markSlotExpired("vocabulary", replacingVocabFile, String(data?.error || ""));
         }
         throw new Error(data?.error || ptext("Could not save preferences."));
       }
@@ -437,8 +609,9 @@ export default function IeltsWriting({ onGuideChange }) {
         prefsDirtyRef.current = false;
         formatDraftDirtyRef.current = false;
         if (replacingVocabFile) {
+          currentVocabFileRef.current = null;
           setVocabFile(null);
-          vocabUploadRef.current = null;
+          invalidateSlotUpload("vocabulary");
         }
         setRemoveSavedVocabImage(false);
         if (data && typeof data === "object") {
@@ -471,6 +644,12 @@ export default function IeltsWriting({ onGuideChange }) {
 
   useEffect(() => {
     return () => {
+      taskUploadSeqRef.current += 1;
+      taskUploadAbortRef.current?.abort();
+      taskUploadAbortRef.current = null;
+      vocabUploadSeqRef.current += 1;
+      vocabUploadAbortRef.current?.abort();
+      vocabUploadAbortRef.current = null;
       requestSeq.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
@@ -495,8 +674,9 @@ export default function IeltsWriting({ onGuideChange }) {
         );
         if (!res.ok) return;
         const data = await res.json().catch(() => null);
-        if (seq !== requestSeq.current || controller.signal.aborted || !data?.guide) return;
-        setGuide(data.guide);
+        if (seq !== requestSeq.current || controller.signal.aborted || !data) return;
+        setCacheText({ lang: targetLang || "vi", id: res.headers.get("X-Ielts-Image-Id") });
+        if (data.guide) setGuide(data.guide);
       } catch (err) {
         if (err?.name === "AbortError" || seq !== requestSeq.current) return;
       } finally {
@@ -510,6 +690,38 @@ export default function IeltsWriting({ onGuideChange }) {
       if (abortRef.current === controller) abortRef.current = null;
     };
   }, [targetLang]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const versions = { ...cacheVersion.current };
+    setCacheVocabPending(true);
+    setVocabChoice(null);
+    for (const kind of ["task", "vocabulary"]) {
+      const current = () => !signal.aborted && versions[kind] === cacheVersion.current[kind];
+      void (async () => {
+        try {
+          const res = await fetch(`/api/ielts-writing?targetLang=${encodeURIComponent(lang)}&cachedImage=${kind}`, {
+            cache: "no-store", signal,
+          });
+          const id = res.headers.get("X-Ielts-Image-Id");
+          if (!res.ok || !id || !UUID_RE.test(id)) return;
+          const blob = await res.blob();
+          if (!current() || blob.size < 1 || blob.size > MAX_BYTES || !/^image\/(jpeg|png|webp)$/.test(blob.type)) return;
+          const image = { lang, id, url: URL.createObjectURL(blob) };
+          (kind === "task" ? setCachedTask : setCachedVocab)(image);
+        } catch {
+          // Missing or slow media must not block the guide or other image.
+        } finally {
+          if (kind === "vocabulary" && current()) setCacheVocabPending(false);
+        }
+      })();
+    }
+    return () => controller.abort();
+  }, [lang]);
+
+  useEffect(() => () => { if (cachedTask) URL.revokeObjectURL(cachedTask.url); }, [cachedTask]);
+  useEffect(() => () => { if (cachedVocab) URL.revokeObjectURL(cachedVocab.url); }, [cachedVocab]);
 
   useEffect(() => {
     if (!file) {
@@ -542,46 +754,75 @@ export default function IeltsWriting({ onGuideChange }) {
   };
 
   const handleSelectFile = (nextFile) => {
-    invalidateResult();
-    taskUploadRef.current = null;
-    if (!nextFile) {
-      setFile(null);
+    if (!nextFile) return;
+    const validationError = validateImageFile(nextFile, "task");
+    if (validationError) {
+      setError(validationError);
       return;
     }
-    if (nextFile.type && !ALLOWED_TYPES.has(nextFile.type.toLowerCase())) {
-      setFile(null);
-      setError("Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.");
-      return;
-    }
-    if (nextFile.size <= 0 || nextFile.size > MAX_BYTES) {
-      setFile(null);
-      setError("Ảnh phải có dung lượng tối đa 5 MiB.");
-      return;
-    }
-    setFile(nextFile);
+    setError(null);
+    setCropSession({ kind: "task", file: nextFile });
   };
 
   const handleSelectVocabFile = (nextFile) => {
+    if (!nextFile) return;
+    const validationError = validateImageFile(nextFile, "vocabulary");
+    if (validationError) {
+      setVocabError(validationError);
+      return;
+    }
+    setVocabError(null);
+    setCropSession({ kind: "vocabulary", file: nextFile });
+  };
+
+  const handleRemoveVocabFile = () => {
+    discardCachedImage("vocabulary");
+    if (restoredVocab && !vocabFile) setVocabChoice(false);
     invalidateResult();
     setVocabError(null);
-    vocabUploadRef.current = null;
-    if (!nextFile) {
-      setVocabFile(null);
+    currentVocabFileRef.current = null;
+    invalidateSlotUpload("vocabulary");
+    setVocabFile(null);
+  };
+
+  const handleCropCancel = () => {
+    setCropSession(null);
+  };
+
+  const handleCropApply = (confirmedFile) => {
+    const activeCrop = cropSession;
+    setCropSession(null);
+    if (!activeCrop || !confirmedFile) return;
+
+    if (activeCrop.kind === "task") {
+      const validationError = validateImageFile(confirmedFile, "task");
+      if (validationError) {
+        setError(validationError);
+        return;
+      }
+      invalidateResult();
+      discardCachedImage("task");
+      discardCachedImage("vocabulary");
+      currentTaskFileRef.current = confirmedFile;
+      setFile(confirmedFile);
+      void stageSlotUpload(confirmedFile, "task");
       return;
     }
-    if (nextFile.type && !ALLOWED_TYPES.has(nextFile.type.toLowerCase())) {
-      setVocabFile(null);
-      setVocabError(vtext("Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.", "Only JPEG, PNG, or WebP images are supported."));
+
+    const validationError = validateImageFile(confirmedFile, "vocabulary");
+    if (validationError) {
+      setVocabError(validationError);
       return;
     }
-    if (nextFile.size <= 0 || nextFile.size > MAX_BYTES) {
-      setVocabFile(null);
-      setVocabError(vtext("Ảnh phải có dung lượng tối đa 5 MiB.", "Image must be at most 5 MiB."));
-      return;
-    }
-    setVocabFile(nextFile);
+    invalidateResult();
+    setVocabError(null);
+    discardCachedImage("vocabulary");
+    setVocabChoice(true);
+    currentVocabFileRef.current = confirmedFile;
+    setVocabFile(confirmedFile);
     setRemoveSavedVocabImage(false);
     markPrefsEdited();
+    void stageSlotUpload(confirmedFile, "vocabulary");
   };
 
   const handleBandChange = (nextBand) => {
@@ -590,9 +831,20 @@ export default function IeltsWriting({ onGuideChange }) {
     markPrefsEdited();
   };
 
+  const isTaskReady = Boolean(file ? taskUploadState.status === "ready" : restoredTask);
+  const isVocabBlocked = Boolean(hasVocabulary && vocabFile && vocabUploadState.status !== "ready") ||
+    Boolean(!file && restoredTask && !vocabFile && vocabChoice !== false && cacheVocabPending);
+  const canSubmit = Boolean(isTaskReady && !isVocabBlocked && !loading);
+  const canSavePreferences = Boolean(
+    prefsLoaded &&
+      !prefsLoading &&
+      !prefsSaving &&
+      !(vocabEnabled && vocabFile && vocabUploadState.status !== "ready")
+  );
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!file || loading) return;
+    if (!canSubmit) return;
 
     const seq = ++requestSeq.current;
     abortRef.current?.abort();
@@ -600,8 +852,10 @@ export default function IeltsWriting({ onGuideChange }) {
     abortRef.current = controller;
 
     const activeFile = file;
-    const activeVocabFile = vocabEnabled ? vocabFile : null;
-    const activeSavedVocabId = vocabEnabled && !activeVocabFile && !removeSavedVocabImage ? savedVocabImageId : null;
+    const activeVocabFile = hasVocabulary ? vocabFile : null;
+    const activeCachedTask = activeFile ? null : restoredTask;
+    const activeCachedVocab = hasVocabulary && !activeVocabFile ? restoredVocab : null;
+    const activeSavedVocabId = hasVocabulary && !activeVocabFile && !removeSavedVocabImage && (!activeCachedTask || vocabChoice === true) ? savedVocabImageId : null;
     const hasNewVocabUpload = Boolean(activeVocabFile);
     const updateProgress = (phase, extra = {}) => {
       setJobProgress((prev) => ({
@@ -625,10 +879,10 @@ export default function IeltsWriting({ onGuideChange }) {
     setGuide(null);
 
     try {
-      const taskImageId = await ensureUploadedImage(activeFile, "task", taskUploadRef, controller.signal);
+      const taskImageId = activeCachedTask?.id ?? await ensureUploadedImage(activeFile, "task", taskUploadRef, controller.signal);
       if (seq !== requestSeq.current || controller.signal.aborted) return;
 
-      let resolvedVocabImageId = activeSavedVocabId;
+      let resolvedVocabImageId = activeCachedVocab?.id ?? activeSavedVocabId;
       if (activeVocabFile) {
         updateProgress("uploadVocab");
         resolvedVocabImageId = await ensureUploadedImage(
@@ -645,7 +899,7 @@ export default function IeltsWriting({ onGuideChange }) {
         imageId: taskImageId,
       };
       if (band !== "") payload.band = band;
-      if (vocabEnabled) {
+      if (hasVocabulary) {
         if (resolvedVocabImageId) payload.vocabularyImageId = resolvedVocabImageId;
         const trimmedVocabPrompt = vocabPrompt.trim();
         if (trimmedVocabPrompt) payload.vocabularyPrompt = trimmedVocabPrompt;
@@ -680,15 +934,18 @@ export default function IeltsWriting({ onGuideChange }) {
         if (res.status === 400 && UPLOAD_EXPIRED_RE.test(msg)) {
           if (/từ vựng|vocabulary/i.test(msg)) {
             if (activeVocabFile) {
-              vocabUploadRef.current = null;
+              markSlotExpired("vocabulary", activeVocabFile, msg);
+            } else if (activeCachedVocab) {
+              discardCachedImage("vocabulary");
             } else if (activeSavedVocabId) {
               setSavedVocabImageId(null);
             }
           } else if (/đề bài|task/i.test(msg)) {
-            taskUploadRef.current = null;
+            if (activeCachedTask) discardCachedImage("task");
+            else markSlotExpired("task", activeFile, msg);
           } else {
-            taskUploadRef.current = null;
-            vocabUploadRef.current = null;
+            markSlotExpired("task", activeFile, msg);
+            if (activeVocabFile) markSlotExpired("vocabulary", activeVocabFile, msg);
           }
         }
         throw new Error(
@@ -793,8 +1050,11 @@ export default function IeltsWriting({ onGuideChange }) {
   };
 
   const resetAll = () => {
+    discardCachedImage("task");
+    discardCachedImage("vocabulary");
     invalidateResult();
-    taskUploadRef.current = null;
+    currentTaskFileRef.current = null;
+    invalidateSlotUpload("task");
     setFile(null);
   };
 
@@ -812,15 +1072,15 @@ export default function IeltsWriting({ onGuideChange }) {
                 {ptext("Ảnh đề bài IELTS (JPEG, PNG, WebP · tối đa 5 MiB)")}
               </label>
 
-              {previewUrl ? (
+              {previewUrl || (!file && restoredTask) ? (
                 <div className="rounded-xl border border-emerald-600/60 bg-slate-950/60 p-3 space-y-3">
                   <img
-                    src={previewUrl}
+                    src={previewUrl || restoredTask?.url}
                     alt={ptext("Xem trước ảnh đề bài IELTS")}
                     className="max-h-64 w-full object-contain rounded-lg bg-slate-950"
                   />
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
-                    <span className="truncate">{file?.name}</span>
+                    <span className="truncate">{file?.name || vtext("Ảnh đề bài đã lưu", "Cached task image")}</span>
                     <div className="flex gap-2">
                       <button
                         type="button"
@@ -838,6 +1098,38 @@ export default function IeltsWriting({ onGuideChange }) {
                       </button>
                     </div>
                   </div>
+                  {taskUploadState.status !== "idle" && (
+                    <div
+                      role={taskUploadState.status === "error" ? "alert" : "status"}
+                      aria-live="polite"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2 text-xs"
+                    >
+                      <span
+                        className={
+                          taskUploadState.status === "ready"
+                            ? "text-emerald-300"
+                            : taskUploadState.status === "error"
+                              ? "text-rose-300"
+                              : "text-amber-300"
+                        }
+                      >
+                        {taskUploadState.status === "pending"
+                          ? vtext("Đang tải ảnh đề bài lên...", "Uploading task image...")
+                          : taskUploadState.status === "ready"
+                            ? vtext("Ảnh đề bài đã tải tạm, sẵn sàng tạo hướng dẫn.", "Task image staged and ready.")
+                            : taskUploadState.error || vtext("Tải ảnh đề bài thất bại.", "Task image upload failed.")}
+                      </span>
+                      {taskUploadState.status === "error" && file && (
+                        <button
+                          type="button"
+                          onClick={() => void stageSlotUpload(file, "task")}
+                          className="min-h-9 rounded-lg border border-amber-500/60 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
+                        >
+                          {vtext("Tải lên lại", "Retry upload")}
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               ) : (
                 <button
@@ -878,30 +1170,33 @@ export default function IeltsWriting({ onGuideChange }) {
                   <div role="group" aria-labelledby={vocabLabelId} className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5">
                     <button
                       type="button"
-                      aria-pressed={!vocabEnabled}
+                      aria-pressed={!hasVocabulary}
                       onClick={() => {
                         invalidateResult();
                         setVocabError(null);
+                        discardCachedImage("vocabulary");
+                        setVocabChoice(false);
                         setVocabEnabled(false);
                         markPrefsEdited();
                       }}
                       className={`min-h-8 rounded-md px-3 text-xs font-medium transition-colors ${
-                        !vocabEnabled ? "bg-slate-700 text-white" : "text-slate-300 hover:text-white"
+                        !hasVocabulary ? "bg-slate-700 text-white" : "text-slate-300 hover:text-white"
                       }`}
                     >
                       {ptext("No")}
                     </button>
                     <button
                       type="button"
-                      aria-pressed={vocabEnabled}
+                      aria-pressed={hasVocabulary}
                       onClick={() => {
                         invalidateResult();
                         setVocabError(null);
+                        setVocabChoice(true);
                         setVocabEnabled(true);
                         markPrefsEdited();
                       }}
                       className={`min-h-8 rounded-md px-3 text-xs font-medium transition-colors ${
-                        vocabEnabled ? "bg-emerald-600 text-white" : "text-slate-300 hover:text-white"
+                        hasVocabulary ? "bg-emerald-600 text-white" : "text-slate-300 hover:text-white"
                       }`}
                     >
                       {ptext("Yes")}
@@ -909,7 +1204,7 @@ export default function IeltsWriting({ onGuideChange }) {
                   </div>
                 </div>
 
-                {vocabEnabled && (
+                {hasVocabulary && (
                   <div className="space-y-3 pt-1">
                     <p className="text-xs text-slate-400 leading-relaxed">
                       {vtext(
@@ -922,15 +1217,15 @@ export default function IeltsWriting({ onGuideChange }) {
                       <label htmlFor={vocabImageId} className="block text-xs font-medium text-slate-300 mb-1.5">
                         {vtext("Ảnh bảng/danh sách từ vựng (JPEG, PNG, WebP · tối đa 5 MiB, không bắt buộc)", "Vocabulary image (JPEG, PNG, WebP · max 5 MiB, optional)")}
                       </label>
-                      {vocabPreviewUrl ? (
+                      {vocabPreviewUrl || (!vocabFile && restoredVocab) ? (
                         <div className="rounded-xl border border-emerald-600/60 bg-slate-950/60 p-3 space-y-2.5">
                           <img
-                            src={vocabPreviewUrl}
+                            src={vocabPreviewUrl || restoredVocab?.url}
                             alt={vtext("Xem trước ảnh từ vựng IELTS", "IELTS vocabulary image preview")}
                             className="max-h-48 w-full object-contain rounded-lg bg-slate-950"
                           />
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
-                            <span className="truncate">{vocabFile?.name}</span>
+                            <span className="truncate">{vocabFile?.name || vtext("Ảnh từ vựng đã lưu cùng bài", "Cached lesson vocabulary image")}</span>
                             <div className="flex gap-2">
                               <button
                                 type="button"
@@ -941,15 +1236,50 @@ export default function IeltsWriting({ onGuideChange }) {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleSelectVocabFile(null)}
+                                onClick={handleRemoveVocabFile}
                                 className="min-h-11 rounded-lg border border-red-800/70 px-3 py-2 text-xs font-medium text-red-300 hover:bg-red-950/50"
                               >
                                 {ptext("Xóa ảnh")}
                               </button>
                             </div>
                           </div>
+                          {vocabUploadState.status !== "idle" && (
+                            <div
+                              role={vocabUploadState.status === "error" ? "alert" : "status"}
+                              aria-live="polite"
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2 text-xs"
+                            >
+                              <span
+                                className={
+                                  vocabUploadState.status === "ready"
+                                    ? "text-emerald-300"
+                                    : vocabUploadState.status === "error"
+                                      ? "text-rose-300"
+                                      : "text-amber-300"
+                                }
+                              >
+                                {vocabUploadState.status === "pending"
+                                  ? vtext("Đang tải tạm ảnh từ vựng...", "Uploading vocabulary image...")
+                                  : vocabUploadState.status === "ready"
+                                    ? vtext(
+                                        "Ảnh từ vựng đã tải tạm cho lượt này (chưa lưu vào tùy chọn; nhấn Save preferences để lưu).",
+                                        "Vocabulary image staged for this run (not saved to preferences yet; click Save preferences to save)."
+                                      )
+                                    : vocabUploadState.error || vtext("Tải ảnh từ vựng thất bại.", "Vocabulary image upload failed.")}
+                              </span>
+                              {vocabUploadState.status === "error" && vocabFile && (
+                                <button
+                                  type="button"
+                                  onClick={() => void stageSlotUpload(vocabFile, "vocabulary")}
+                                  className="min-h-9 rounded-lg border border-amber-500/60 bg-amber-500/10 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-500/20"
+                                >
+                                  {vtext("Tải lên lại", "Retry upload")}
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
-                      ) : savedVocabImageId && !removeSavedVocabImage ? (
+                      ) : savedVocabImageId && !removeSavedVocabImage && (!restoredTask || vocabChoice === true) ? (
                         <div className="rounded-xl border border-emerald-700/60 bg-slate-950/60 p-3 space-y-2.5">
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-200">
                             <span>
@@ -1272,7 +1602,7 @@ export default function IeltsWriting({ onGuideChange }) {
                 )}
                 <button
                   type="button"
-                  disabled={!prefsLoaded || prefsLoading || prefsSaving}
+                  disabled={!canSavePreferences}
                   onClick={handleSavePreferences}
                   className="min-h-9 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed px-3.5 py-1.5 text-xs font-semibold text-slate-100 transition-colors"
                 >
@@ -1294,7 +1624,7 @@ export default function IeltsWriting({ onGuideChange }) {
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="submit"
-              disabled={!file || loading}
+              disabled={!canSubmit}
               aria-busy={loading}
               className="min-h-11 w-full sm:w-auto rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:cursor-not-allowed px-6 py-3 text-sm sm:text-base font-semibold text-white transition-colors"
             >
@@ -1488,7 +1818,7 @@ export default function IeltsWriting({ onGuideChange }) {
               </details>
             )}
 
-            <IeltsWritingPractice guide={guide} activeSection={activeSection}>
+            <IeltsWritingPractice guide={guide} activeSection={activeSection} clickableText={clickableText}>
               {activeSection === "brief" && guide.requirements?.length > 0 && (() => {
                 const selfQuestion =
                   guide.taskType === "General Training Task 1"
@@ -1547,36 +1877,53 @@ export default function IeltsWriting({ onGuideChange }) {
 
               {activeSection === "outline" && guide.strategy?.length > 0 && (
                 <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                    <h3 className="text-sm font-semibold text-emerald-300">
-                      {ptext("Giáo viên hướng dẫn: phân tích đề, lên ý & chọn bố cục")}
-                    </h3>
-                    <SpeakBtn
-                      text={guide.strategy
-                        .map((item) => [item.step, item.goal, ...(item.tips || [])].filter(Boolean).join("\n"))
-                        .filter(Boolean)
-                        .join("\n\n")}
-                      lang={guideSpeechLang}
-                      preferOxford={false}
-                      lockWhilePlaying
-                      aria-label={ptext("Giáo viên hướng dẫn: phân tích đề, lên ý & chọn bố cục")}
-                      className={SPEAK_BTN_CLASS}
-                    />
-                  </div>
+                  <h3 className="text-sm font-semibold text-emerald-300 mb-2">
+                    {ptext("Giáo viên hướng dẫn: phân tích đề, lên ý & chọn bố cục")}
+                  </h3>
                   <div className="space-y-3">
-                    {guide.strategy.map((item, idx) => (
-                      <div key={idx} className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
-                        {item.step && <div className="text-sm font-semibold text-white">{item.step}</div>}
-                        {item.goal && <div className="mt-1 text-xs text-slate-300">{item.goal}</div>}
-                        {item.tips?.length > 0 && (
-                          <ul className="mt-2 list-disc pl-5 space-y-1 text-xs sm:text-sm text-slate-200">
-                            {item.tips.map((tip, ti) => (
-                              <li key={ti}>{tip}</li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    ))}
+                    {guide.strategy.map((item, idx) => {
+                      const strategyText = [item.step, item.goal, ...(item.tips || [])]
+                        .map((part) => (typeof part === "string" ? part.trim() : ""))
+                        .filter(Boolean)
+                        .join("\n");
+                      const stepTitle = typeof item.step === "string" ? item.step.trim() : "";
+                      const speakLabel = stepTitle
+                        ? `${ptext("Giáo viên hướng dẫn: phân tích đề, lên ý & chọn bố cục")}: ${stepTitle}`
+                        : `${ptext("Giáo viên hướng dẫn: phân tích đề, lên ý & chọn bố cục")} ${idx + 1}`;
+                      return (
+                        <div key={idx} className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                          {(item.step || strategyText) && (
+                            <div className="flex items-start justify-between gap-2">
+                              {item.step ? (
+                                <div className="min-w-0 flex-1 break-words text-sm font-semibold text-white">
+                                  {item.step}
+                                </div>
+                              ) : (
+                                <div className="min-w-0 flex-1" />
+                              )}
+                              {strategyText && (
+                                <SpeakBtn
+                                  text={strategyText}
+                                  lang={guideSpeechLang}
+                                  preferOxford={false}
+                                  lockWhilePlaying
+                                  aria-label={speakLabel}
+                                  className={SPEAK_BTN_CLASS}
+                                />
+                              )}
+                            </div>
+                          )}
+                          {item.goal && <div className="mt-1 text-xs text-slate-300">{item.goal}</div>}
+                          {item.tips?.length > 0 && (
+                            <ul className="mt-2 list-disc pl-5 space-y-1 text-xs sm:text-sm text-slate-200">
+                              {item.tips.map((tip, ti) => (
+                                <li key={ti}>{tip}</li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -1648,6 +1995,13 @@ export default function IeltsWriting({ onGuideChange }) {
             </IeltsWritingPractice>
           </div>
         </div>
+      )}
+      {cropSession && (
+        <ImageCrop
+          file={cropSession.file}
+          onCancel={handleCropCancel}
+          onApply={handleCropApply}
+        />
       )}
     </section>
   );

@@ -1,10 +1,11 @@
+import { stripInternalGuideFields } from '../ielts-writing/cached-images.mjs';
 import { cacheOwner } from './owner';
 import { NextResponse } from "next/server";
-import { loadSession, deleteSession } from "./storage";
+import { loadSession, deleteSession } from "./storage.js";
 import { pronunciation } from '../../../lib/lookup/pronunciation';
 import { normalizeTargetLang } from '../../../lib/lookup/languages.mjs';
 
-const VALID_DELETE_TYPES = new Set(['vocab', 'grammar', 'writing', 'listening']);
+const VALID_DELETE_TYPES = new Set(['vocab', 'grammar', 'writing', 'listening', 'ielts-speaking']);
 
 export async function GET(request) {
   const headers = { 'Cache-Control': 'private, no-store' };
@@ -19,8 +20,8 @@ export async function GET(request) {
 
   const data = loadSession(sid, targetLang);
   const type = query.get('type');
-  const fields = { vocab: ['words'], grammar: ['grammar'], writing: ['writing', 'modelDraft'], listening: ['listening'], previews: ['preview', 'gPreview', 'wPreview1', 'wPreview2', 'lPreview'] };
-  if (type === 'manifest') return NextResponse.json({ available: { vocab: !!data?.words?.length, grammar: !!data?.grammar, writing: !!data?.writing, listening: !!data?.listening } }, { headers });
+  const fields = { vocab: ['words'], grammar: ['grammar'], writing: ['writing', 'modelDraft'], listening: ['listening'], previews: ['preview', 'gPreview', 'wPreview1', 'wPreview2', 'lPreview'], 'ielts-speaking': ['speakingAnalysis', 'speakingGuides', 'speakingFingerprint'] };
+  if (type === 'manifest') return NextResponse.json({ available: { vocab: !!data?.words?.length, grammar: !!data?.grammar, writing: !!data?.writing, listening: !!data?.listening, 'ielts-speaking': !!data?.speakingAnalysis } }, { headers });
   if (type && !fields[type]) return NextResponse.json({ error: 'Invalid session type' }, { status: 400, headers });
   const enrichWords = words => (words || []).map(w => {
     if (w.pronunciation) return w;
@@ -33,6 +34,7 @@ export async function GET(request) {
     const words = enrichWords(data?.words);
     return NextResponse.json({ session: { words: words.slice(offset, offset + 10) }, next: offset + 10 < words.length ? offset + 10 : null, total: words.length }, { headers });
   }
+  if (data?.ieltsGuide) data.ieltsGuide = stripInternalGuideFields(data.ieltsGuide);
   if (data?.words) data.words = enrichWords(data.words);
   const session = !data ? null : type ? Object.fromEntries(fields[type].filter(k => k in data).map(k => [k, data[k]])) : data;
   return NextResponse.json({ session }, { headers });
