@@ -2,6 +2,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { fetchWithRetry, parseApiResponse } from "./fetch-helper";
 import SpeakBtn from "./SpeakBtn";
+import ImageCrop from "./ImageCrop";
 import {
   ALLOWED_IMAGE_MIME,
   BAND_OPTIONS,
@@ -383,6 +384,7 @@ export default function IeltsSpeaking({ clickableText }) {
   const prefSaveChainRef = useRef(Promise.resolve());
 
   const [file, setFile] = useState(null);
+  const [cropFile, setCropFile] = useState(null);
   const [preparingFile, setPreparingFile] = useState(false);
   const [previewUrl, setPreviewUrl] = useState(null);
   const [band, setBand] = useState("6.5");
@@ -576,6 +578,15 @@ export default function IeltsSpeaking({ clickableText }) {
     setSelectedTopics(EMPTY_TOPICS);
     setQuestionsExpanded(false);
     setGuides(EMPTY_GUIDES);
+  };
+
+  const queueCrop = (nextFile) => {
+    if (!nextFile) return;
+    if (!nextFile.type || !ALLOWED_IMAGE_MIME.has(nextFile.type.toLowerCase()) || nextFile.size <= 0) {
+      setAnalyzeError(nextFile.size <= 0 ? "Ảnh trống hoặc không hợp lệ. Vui lòng chọn ảnh khác." : "Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.");
+      return;
+    }
+    setCropFile(nextFile);
   };
 
   const handleSelectFile = async (nextFile) => {
@@ -854,6 +865,7 @@ export default function IeltsSpeaking({ clickableText }) {
   })();
 
   return (
+    <>
     <section aria-label="IELTS Speaking" className="space-y-4">
       <div className="rounded-2xl border border-rose-800/60 bg-slate-900/70 p-4 sm:p-5">
         <p className="text-sm text-slate-200 leading-relaxed">
@@ -909,7 +921,7 @@ export default function IeltsSpeaking({ clickableText }) {
                     e.preventDefault();
                     if (analyzing) return;
                     const dropped = e.dataTransfer.files?.[0];
-                    if (dropped) handleSelectFile(dropped);
+                    if (dropped) queueCrop(dropped);
                   }}
                   aria-busy={preparingFile}
                   className="w-full rounded-xl border-2 border-dashed border-rose-600/50 hover:border-rose-400 bg-slate-950/40 px-4 py-8 text-center transition-colors"
@@ -930,7 +942,7 @@ export default function IeltsSpeaking({ clickableText }) {
                 className="sr-only"
                 onChange={(e) => {
                   const chosen = e.target.files?.[0] || null;
-                  handleSelectFile(chosen);
+                  queueCrop(chosen);
                   e.target.value = "";
                 }}
               />
@@ -1899,6 +1911,8 @@ export default function IeltsSpeaking({ clickableText }) {
           </div>
         </div>
       )}
+      {cropFile && <ImageCrop file={cropFile} onCancel={() => setCropFile(null)} onApply={(chosen) => { setCropFile(null); void handleSelectFile(chosen); }} />}
     </section>
+    </>
   );
 }

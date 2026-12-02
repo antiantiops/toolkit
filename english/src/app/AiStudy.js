@@ -2,6 +2,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { fetchWithRetry } from "./fetch-helper";
 import ReadingPractice from "./ReadingPractice";
+import ImageCrop from "./ImageCrop";
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -1006,6 +1007,7 @@ export default function AiStudy({ open, onClose }) {
   const CLOSE_FALLBACK_MS = 300;
   const dialogRef = useRef(null);
   const fileInputRef = useRef(null);
+  const attachmentButtonRef = useRef(null);
   const uploadAbortRef = useRef(null);
   const uploadSeqRef = useRef(0);
   const inferAbortRef = useRef(null);
@@ -1021,6 +1023,7 @@ export default function AiStudy({ open, onClose }) {
   const reqId = useId();
 
   const [attachments, setAttachments] = useState([]);
+  const [cropFile, setCropFile] = useState(null);
   const [sentImageIds, setSentImageIds] = useState([]);
   const [uploadStatus, setUploadStatus] = useState("idle"); // idle | uploading | uploaded | error
   const [uploadError, setUploadError] = useState(null);
@@ -1102,9 +1105,30 @@ export default function AiStudy({ open, onClose }) {
     uploadAbortRef.current = null;
   };
 
-  const startUpload = async (targetFile) => {
+  const queueCrop = (targetFile) => {
     if (!targetFile || loading || uploadAbortRef.current || attachments.length >= 2) return;
-    if ((targetFile.type && !ALLOWED_TYPES.has(targetFile.type.toLowerCase())) || targetFile.size <= 0 || targetFile.size > MAX_BYTES) {
+    if (!targetFile.type || !ALLOWED_TYPES.has(targetFile.type.toLowerCase()) || targetFile.size <= 0 || targetFile.size > MAX_BYTES) {
+      setUploadError("Chọn ảnh JPEG, PNG hoặc WebP, tối đa 5 MiB.");
+      return;
+    }
+    setUploadError(null);
+    setCropFile(targetFile);
+  };
+
+  const cancelCrop = () => {
+    setCropFile(null);
+    attachmentButtonRef.current?.focus();
+  };
+
+  const confirmCrop = (chosen) => {
+    setCropFile(null);
+    attachmentButtonRef.current?.focus();
+    void uploadConfirmed(chosen);
+  };
+
+  const uploadConfirmed = async (targetFile) => {
+    if (!targetFile || loading || uploadAbortRef.current || attachments.length >= 2) return;
+    if (!targetFile.type || !ALLOWED_TYPES.has(targetFile.type.toLowerCase()) || targetFile.size <= 0 || targetFile.size > MAX_BYTES) {
       setUploadError("Chọn ảnh JPEG, PNG hoặc WebP, tối đa 5 MiB.");
       return;
     }
@@ -1367,6 +1391,7 @@ export default function AiStudy({ open, onClose }) {
     setUploadStatus("idle");
     setUploadError(null);
     setAttachments([]);
+    setCropFile(null);
     setSentImageIds([]);
     setConversation([]);
     setRequestText("");
@@ -1457,12 +1482,16 @@ export default function AiStudy({ open, onClose }) {
       onClickCapture={blockWhileClosing}
       onSubmitCapture={blockWhileClosing}
       onChangeCapture={blockWhileClosing}
-      onKeyDownCapture={blockWhileClosing}
+      onKeyDownCapture={(e) => {
+        if (cropFile && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); cancelCrop(); return; }
+        blockWhileClosing(e);
+      }}
       onDropCapture={blockWhileClosing}
       onPasteCapture={blockWhileClosing}
       onCancel={(e) => {
         e.preventDefault();
-        handleClose();
+        if (cropFile) cancelCrop();
+        else handleClose();
       }}
       onClick={(e) => {
         const notTrueBackdrop = pointerDownInsideRef.current || pointerUpInsideRef.current;
@@ -1472,6 +1501,7 @@ export default function AiStudy({ open, onClose }) {
       }}
       className="ai-study-dialog m-0 sm:m-auto h-[100dvh] max-h-[100dvh] w-full max-w-full sm:h-auto sm:max-h-[92dvh] sm:w-[calc(100%-2rem)] sm:max-w-2xl rounded-none sm:rounded-2xl border-0 sm:border sm:border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-2xl backdrop:bg-slate-950/80 overflow-hidden"
     >
+      {cropFile && <ImageCrop file={cropFile} onCancel={cancelCrop} onApply={confirmCrop} />}
       <div className="relative flex h-full max-h-[100dvh] sm:max-h-[92dvh] flex-col">
         <div className="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3 sm:px-6 sm:py-4 shrink-0">
           <div className="min-w-0">
@@ -1588,10 +1618,10 @@ export default function AiStudy({ open, onClose }) {
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <input id={fileId} type="file" ref={fileInputRef} accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => {
-                void startUpload(e.target.files?.[0]);
+                queueCrop(e.target.files?.[0]);
                 e.target.value = "";
               }} />
-              <button type="button" disabled={loading || uploadStatus === "uploading" || attachments.length >= 2} onClick={() => fileInputRef.current?.click()} className="min-h-9 rounded-lg border border-slate-700 px-3 text-slate-200 disabled:opacity-50">
+              <button ref={attachmentButtonRef} type="button" disabled={loading || uploadStatus === "uploading" || attachments.length >= 2} onClick={() => fileInputRef.current?.click()} className="min-h-9 rounded-lg border border-slate-700 px-3 text-slate-200 disabled:opacity-50">
                 {uploadStatus === "uploading" ? "Đang tải ảnh…" : "Đính kèm ảnh"}
               </button>
               {attachments.map(({ id, name }) => (
