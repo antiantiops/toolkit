@@ -7,6 +7,7 @@ import { callJsonArray } from '../../../lib/vocabulary/ai';
 import { runPipeline, progress } from '../../../lib/vocabulary/pipeline';
 import { pronunciation } from '../../../lib/lookup/pronunciation';
 import { normalizeTargetLang, DEFAULT_LANGUAGE } from '../../../lib/lookup/languages.mjs';
+import { lookupOxford } from '../../../lib/lookup/oxford';
 
 // ponytail: process-local jobs, single standalone server. Durable queue required before replicas/restart recovery.
 const jobs = globalThis.vocabAnalysisJobs ||= new Map();
@@ -32,7 +33,7 @@ function schedule(job) {
       preview: image,
       wordsTargetLang: targetLang
     };
-    await runPipeline(job, { call: callJsonArray, image, persist: words => saveSession(job.owner, { ...sessionPayload, words: enrichWords(words) }) });
+    await runPipeline(job, { call: callJsonArray, image, persist: words => saveSession(job.owner, { ...sessionPayload, words: enrichWords(words) }), lookupOxford });
     console.info('[vocab-job]', JSON.stringify({ jobId: job.id, status: job.status, ...progress(job) }));
   });
 }

@@ -7,7 +7,7 @@ export function progress(job) {
   return { completed, total: job.entries.length };
 }
 
-export async function runPipeline(job, { call, image, persist }) {
+export async function runPipeline(job, { call, image, persist, lookupOxford }) {
   job.status = 'running';
   try {
     if (!job.entries.length) {
@@ -37,7 +37,23 @@ export async function runPipeline(job, { call, image, persist }) {
         const batch = pending[cursor++];
         batch.status = 'running'; delete batch.error;
         try {
-          const result = await call(`${enrichPrompt}\nInput: ${JSON.stringify(batch.entries)}`, { requestId: job.id, stage: `batch-${batch.offset / 3 + 1}`, maxTokens: 4096 });
+          let entries = batch.entries;
+          let promptForBatch = enrichPrompt;
+          if (targetLang === DEFAULT_LANGUAGE && lookupOxford) {
+            const lookups = await Promise.all(batch.entries.map(async entry => {
+              try {
+                const result = await lookupOxford(entry.word);
+                const uk = typeof result?.uk === 'string' && result.uk.trim() ? result.uk.trim() : '';
+                const us = typeof result?.us === 'string' && result.us.trim() ? result.us.trim() : '';
+                return uk || us ? { uk, us } : null;
+              } catch { return null; }
+            }));
+            if (lookups.some(Boolean)) {
+              entries = batch.entries.map((entry, i) => lookups[i] ? { ...entry, oxfordIpa: lookups[i] } : entry);
+              promptForBatch += '\nFor any input entry containing oxfordIpa, use its supplied UK/US Oxford IPA to guide approximate Vietnamese easyReading (syllables, stress, vowels, and final sounds). For a missing dialect IPA, use the existing method. Do not claim Oxford attribution or invent IPA.';
+            }
+          }
+          const result = await call(`${promptForBatch}\nInput: ${JSON.stringify(entries)}`, { requestId: job.id, stage: `batch-${batch.offset / 3 + 1}`, maxTokens: 4096 });
           if (result.length !== batch.entries.length || result.some((w, i) => w.word !== batch.entries[i].word || typeof w.meaning !== 'string')) throw new Error('Batch schema/order mismatch');
           result.forEach((w, i) => {
             const original = batch.entries[i];
