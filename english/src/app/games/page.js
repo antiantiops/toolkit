@@ -65,7 +65,7 @@ export default function Games(){
       {!word.definitionVietnamese&&!word.meaning&&<p className="text-sm text-slate-500">Vietnamese definition unavailable · Không có định nghĩa tiếng Việt</p>}
      </div>
     </div>
-    <button disabled={!audioComplete} onClick={next} className="mt-2 min-h-11 w-full rounded-xl bg-teal-600 py-3 font-semibold disabled:opacity-40">{position+1>=queue.length?'Xem kết quả':'Tiếp tục'}</button>
+    <button onClick={next} className="mt-2 min-h-11 w-full rounded-xl bg-teal-600 py-3 font-semibold">{position+1>=queue.length?'Xem kết quả':'Tiếp tục'}</button>
    </div>}
    </div>}
    {(repair===null||feedback?.skipped)&&<>
