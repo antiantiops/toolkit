@@ -6,7 +6,6 @@ import ReadingPractice from "./ReadingPractice";
 const MAX_BYTES = 5 * 1024 * 1024;
 const ALLOWED_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_REQUEST_CHARS = 1000;
-const REQUEST_CHIPS = ["Giải thích cách làm", "Cho tôi tự làm trước"];
 const POST_ACK_TIMEOUT_MS = 15000;
 const POLL_INTERVAL_MS = 2500;
 const POLL_REQUEST_TIMEOUT_MS = 15000;
@@ -1021,20 +1020,17 @@ export default function AiStudy({ open, onClose }) {
   const fileId = useId();
   const reqId = useId();
 
-  const [file, setFile] = useState(null);
-  const [previewUrl, setPreviewUrl] = useState(null);
+  const [attachments, setAttachments] = useState([]);
+  const [sentImageIds, setSentImageIds] = useState([]);
   const [uploadStatus, setUploadStatus] = useState("idle"); // idle | uploading | uploaded | error
-  const [stagedImageId, setStagedImageId] = useState(null);
   const [uploadError, setUploadError] = useState(null);
-  const [sheetOpen, setSheetOpen] = useState(false);
   const [requestText, setRequestText] = useState("");
-  const [studyMode, setStudyMode] = useState("legacy");
+  const [conversation, setConversation] = useState([]);
   const [loading, setLoading] = useState(false);
   const [jobStage, setJobStage] = useState(null);
   const [error, setError] = useState(null);
   const [result, setResult] = useState(null);
   const [resultVersion, setResultVersion] = useState(0);
-  const [submittedMode, setSubmittedMode] = useState("legacy");
   const [isClosing, setIsClosing] = useState(false);
 
   const clearCloseTimer = () => {
@@ -1083,16 +1079,6 @@ export default function AiStudy({ open, onClose }) {
     []
   );
 
-  useEffect(() => {
-    if (!file) {
-      setPreviewUrl(null);
-      return;
-    }
-    const url = URL.createObjectURL(file);
-    setPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [file]);
-
   const applyResult = (nextResult) => {
     setResult(nextResult);
     setResultVersion((v) => v + 1);
@@ -1116,109 +1102,65 @@ export default function AiStudy({ open, onClose }) {
     uploadAbortRef.current = null;
   };
 
-  const clearResult = () => {
-    abortInference();
-    setError(null);
-    setResult(null);
-  };
-
   const startUpload = async (targetFile) => {
-    if (!targetFile) return;
-    abortInference();
-    abortUpload();
-    const seq = uploadSeqRef.current;
+    if (!targetFile || loading || uploadAbortRef.current || attachments.length >= 2) return;
+    if ((targetFile.type && !ALLOWED_TYPES.has(targetFile.type.toLowerCase())) || targetFile.size <= 0 || targetFile.size > MAX_BYTES) {
+      setUploadError("Chọn ảnh JPEG, PNG hoặc WebP, tối đa 5 MiB.");
+      return;
+    }
+    const seq = ++uploadSeqRef.current;
     const controller = new AbortController();
     uploadAbortRef.current = controller;
-
     setUploadStatus("uploading");
-    setStagedImageId(null);
     setUploadError(null);
-    setSheetOpen(false);
-    setError(null);
-
     try {
       const fd = new FormData();
       fd.append("image", targetFile);
-      const res = await fetch("/api/ai-study", {
-        method: "POST",
-        body: fd,
-        signal: controller.signal,
-      });
-
-      let data = null;
-      try {
-        data = await res.json();
-      } catch {
-        data = null;
-      }
-
+      const res = await fetch("/api/ai-study", { method: "POST", body: fd, signal: controller.signal });
+      const data = await res.json().catch(() => null);
       if (seq !== uploadSeqRef.current) return;
       if (!res.ok || typeof data?.imageId !== "string" || !data.imageId) {
-        throw new Error(data?.error || "Không thể tải ảnh lên. Vui lòng thử lại.");
+        throw new Error(data?.error || "Không thể tải ảnh. Hãy chọn ảnh lại.");
       }
-      setStagedImageId(data.imageId);
-      setUploadStatus("uploaded");
-      setUploadError(null);
-      setSheetOpen(true);
+      setAttachments((prev) => [...prev, { id: data.imageId, name: targetFile.name }]);
     } catch (err) {
-      if (err?.name === "AbortError" || seq !== uploadSeqRef.current) return;
-      setStagedImageId(null);
-      setUploadStatus("error");
-      setUploadError(err?.message || "Không thể tải ảnh lên. Vui lòng thử lại.");
-      setSheetOpen(false);
+      if (seq === uploadSeqRef.current && !controller.signal.aborted) {
+        setUploadError(err?.message || "Không thể tải ảnh. Hãy chọn ảnh lại.");
+      }
+    } finally {
+      if (seq === uploadSeqRef.current) {
+        uploadAbortRef.current = null;
+        setUploadStatus("idle");
+      }
     }
   };
 
-  const handleSelectFile = (nextFile) => {
-    clearResult();
-    abortUpload();
-    if (!nextFile) {
-      setFile(null);
-      setUploadStatus("idle");
-      setStagedImageId(null);
-      setUploadError(null);
-      setSheetOpen(false);
-      return;
-    }
-    if (nextFile.type && !ALLOWED_TYPES.has(nextFile.type.toLowerCase())) {
-      setFile(null);
-      setUploadStatus("error");
-      setStagedImageId(null);
-      setUploadError("Chỉ hỗ trợ ảnh JPEG, PNG hoặc WebP.");
-      setSheetOpen(false);
-      return;
-    }
-    if (nextFile.size <= 0 || nextFile.size > MAX_BYTES) {
-      setFile(null);
-      setUploadStatus("error");
-      setStagedImageId(null);
-      setUploadError("Ảnh phải khác rỗng và tối đa 5 MiB.");
-      setSheetOpen(false);
-      return;
-    }
-    setFile(nextFile);
-    void startUpload(nextFile);
-  };
-
-  const handleRemoveImage = () => {
-    clearResult();
-    abortUpload();
-    setFile(null);
-    setUploadStatus("idle");
-    setStagedImageId(null);
-    setUploadError(null);
-    setSheetOpen(false);
-  };
+  const canSend = !loading && uploadStatus !== "uploading" &&
+    (requestText.trim() || attachments.some(({ id }) => !sentImageIds.includes(id)));
 
   const handleSubmit = async (e) => {
     e?.preventDefault?.();
-    if (uploadStatus !== "uploaded" || !stagedImageId || loading) return;
+    if (!canSend) return;
+    const imageIds = attachments.map(({ id }) => id);
 
     const trimmed = requestText.trim();
     if (trimmed.length > MAX_REQUEST_CHARS) {
       setError(`Yêu cầu tối đa ${MAX_REQUEST_CHARS} ký tự.`);
       return;
     }
+
+    const payload = { mode: "chat", request: trimmed, imageIds };
+    // Keep recent dialogue in memory only, with no exercise answer keys.
+    const context = conversation.map(({ role, text }) => `${role}: ${text.slice(0, 350)}`).join("\n").slice(-1200);
+    let body = JSON.stringify({ ...payload, context });
+    if (new TextEncoder().encode(body).length > 8192) body = JSON.stringify(payload);
+    const complete = (nextResult) => {
+      applyResult(nextResult);
+      const text = [nextResult.title, nextResult.guide, nextResult.note].filter(Boolean).join("\n").slice(0, 1200);
+      setConversation((prev) => [...prev, { role: "user", text: trimmed || "Ảnh bài học" }, { role: "assistant", text }].slice(-12));
+      setSentImageIds(imageIds);
+      setRequestText("");
+    };
 
     const seq = ++inferSeqRef.current;
     inferAbortRef.current?.abort();
@@ -1227,11 +1169,9 @@ export default function AiStudy({ open, onClose }) {
     const isActive = () => !controller.signal.aborted && seq === inferSeqRef.current;
     const deadline = Date.now() + POLL_MAX_DURATION_MS;
 
-    setSubmittedMode(studyMode);
     setLoading(true);
     setJobStage("sending");
     setError(null);
-    setResult(null);
 
     try {
       let res;
@@ -1247,11 +1187,7 @@ export default function AiStudy({ open, onClose }) {
             credentials: "same-origin",
             cache: "no-store",
             timeout: POST_ACK_TIMEOUT_MS,
-            body: JSON.stringify({
-              imageId: stagedImageId,
-              ...(studyMode === "reading" ? { mode: "reading" } : {}),
-              ...(trimmed ? { request: trimmed } : {}),
-            }),
+            body,
             signal: controller.signal,
           },
           0
@@ -1277,15 +1213,10 @@ export default function AiStudy({ open, onClose }) {
 
       if (!isActive()) return;
       if (res.status === 404 && data?.code === "STAGED_IMAGE_NOT_FOUND") {
-        setStagedImageId(null);
-        setUploadStatus("error");
-        setUploadError(data?.error || "Ảnh đã hết hạn trên máy chủ. Vui lòng thử tải lại ảnh.");
-        setSheetOpen(false);
-        return;
+        throw new Error("Có ảnh đã hết hạn. Bỏ ảnh đó rồi đính kèm lại nếu cần.");
       }
       if (res.ok && data?.result) {
-        applyResult(data.result);
-        setSheetOpen(false);
+        complete(data.result);
         return;
       }
 
@@ -1398,8 +1329,7 @@ export default function AiStudy({ open, onClose }) {
           if (!pollData.result) {
             throw new Error("Dữ liệu kết quả không hợp lệ. Vui lòng thử lại.");
           }
-          applyResult(pollData.result);
-          setSheetOpen(false);
+          complete(pollData.result);
           return;
         }
 
@@ -1433,12 +1363,15 @@ export default function AiStudy({ open, onClose }) {
     pointerUpInsideRef.current = false;
     setIsClosing(false);
     abortUpload();
-    if (uploadStatus === "uploading") {
-      setUploadStatus("idle");
-      setStagedImageId(null);
-    }
     abortInference();
-    clearResult();
+    setUploadStatus("idle");
+    setUploadError(null);
+    setAttachments([]);
+    setSentImageIds([]);
+    setConversation([]);
+    setRequestText("");
+    setResult(null);
+    setError(null);
     const dlg = dialogRef.current;
     if (dlg?.open) dlg.close();
     onClose?.();
@@ -1546,7 +1479,7 @@ export default function AiStudy({ open, onClose }) {
               ✨ AI Study
             </h2>
             <p className="text-xs text-slate-400">
-              Tải ảnh bài tập để nhận hướng dẫn và bài nối từ tương tác
+              Hỏi bằng chữ hoặc đính kèm ảnh bài học
             </p>
           </div>
           <button
@@ -1560,138 +1493,12 @@ export default function AiStudy({ open, onClose }) {
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6 space-y-4">
-          <div>
-            <label htmlFor={fileId} className="block text-xs font-semibold uppercase tracking-wider text-sky-300 mb-2">
-              Ảnh bài học / bài tập (JPEG, PNG, WebP · tối đa 5 MiB)
-            </label>
-
-            {previewUrl ? (
-              <div className="rounded-xl border border-sky-600/50 bg-slate-950/60 p-3 space-y-2.5">
-                <img
-                  src={previewUrl}
-                  alt="Xem trước ảnh bài học"
-                  className="max-h-56 w-full object-contain rounded-lg bg-slate-950"
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="truncate max-w-[220px] sm:max-w-xs">{file?.name}</div>
-                    {uploadStatus === "uploading" && (
-                      <div role="status" className="flex items-center gap-1.5 text-sky-300">
-                        <span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
-                        <span>Đang tải ảnh…</span>
-                      </div>
-                    )}
-                    {uploadStatus === "uploaded" && (
-                      <div role="status" className="font-medium text-emerald-300">
-                        ✓ Đã tải ảnh lên
-                      </div>
-                    )}
-                    {uploadStatus === "error" && (
-                      <div role="alert" className="font-medium text-red-300">
-                        {uploadError || "Tải ảnh thất bại"}
-                      </div>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {uploadStatus === "error" && file && (
-                      <button
-                        type="button"
-                        onClick={() => startUpload(file)}
-                        className="min-h-10 rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white"
-                      >
-                        Thử lại tải ảnh
-                      </button>
-                    )}
-                    {uploadStatus === "uploaded" && !sheetOpen && (
-                      <button
-                        type="button"
-                        onClick={() => setSheetOpen(true)}
-                        className="min-h-10 rounded-lg bg-sky-600 hover:bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white"
-                      >
-                        {result ? "Hỏi lại với ảnh này" : "Nhập yêu cầu"}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="min-h-10 rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
-                    >
-                      Đổi ảnh
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleRemoveImage}
-                      className="min-h-10 rounded-lg border border-red-800/70 px-3 py-1.5 text-xs font-medium text-red-300 hover:bg-red-950/50"
-                    >
-                      Xóa ảnh
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full rounded-xl border-2 border-dashed border-sky-600/50 hover:border-sky-400 bg-slate-950/40 px-4 py-6 text-center transition-colors"
-                >
-                  <div className="text-2xl mb-1.5" aria-hidden="true">📷</div>
-                  <div className="text-sm font-semibold text-slate-200">Chọn ảnh bài tập để học</div>
-                  <div className="mt-1 text-xs text-slate-400">JPEG, PNG hoặc WebP · ≤ 5 MiB</div>
-                </button>
-                {uploadStatus === "error" && uploadError && (
-                  <div role="alert" className="rounded-xl border border-red-700/70 bg-red-950/50 px-3.5 py-2.5 text-xs text-red-200">
-                    {uploadError}
-                  </div>
-                )}
-              </div>
-            )}
-
-            <input
-              id={fileId}
-              ref={fileInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              className="sr-only"
-              onChange={(e) => {
-                const chosen = e.target.files?.[0] || null;
-                handleSelectFile(chosen);
-                e.target.value = "";
-              }}
-            />
-          </div>
-
-          {loading && !sheetOpen && (
-            <div role="status" className="rounded-xl border border-sky-800/70 bg-sky-950/30 px-4 py-3 text-xs sm:text-sm text-sky-200 flex items-center gap-2.5">
-              <span className="inline-block h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-sky-400 border-t-transparent" />
-              <span>{JOB_STAGE_TEXT[jobStage] || JOB_STAGE_TEXT["ai-request"]}</span>
-            </div>
-          )}
-
-          {error && (
-            <div role="alert" className="rounded-xl border border-red-700/70 bg-red-950/50 px-4 py-3 text-sm text-red-200 flex items-start justify-between gap-3">
-              <div className="space-y-2">
-                <div>{error}</div>
-                {uploadStatus === "uploaded" && stagedImageId && !loading && (
-                  <button
-                    type="button"
-                    onClick={handleSubmit}
-                    className="min-h-9 rounded-lg bg-red-800/70 hover:bg-red-700 px-3 py-1.5 text-xs font-semibold text-white"
-                  >
-                    Thử lại phân tích
-                  </button>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setError(null)}
-                aria-label="Đóng thông báo lỗi"
-                className="shrink-0 rounded-lg px-2 py-1 text-xs text-red-300 hover:bg-red-900/50"
-              >
-                ✕
-              </button>
-            </div>
-          )}
+          {conversation.slice(0, -1).map(({ role, text }, i) => (
+            <p key={i} className={`whitespace-pre-wrap break-words rounded-xl p-3 text-sm ${role === "user" ? "ml-8 bg-sky-950 text-sky-100" : "mr-8 bg-slate-800 text-slate-100"}`}>
+              <strong>{role === "user" ? "Bạn: " : "AI Study: "}</strong>{text}
+            </p>
+          ))}
+          {error && <p role="alert" className="rounded-xl bg-red-950 p-3 text-sm text-red-200">{error}</p>}
 
           {result && result.status === "clarification" && (
             <div role="status" className="rounded-xl border border-amber-600/70 bg-amber-950/40 p-4 space-y-3 text-sm text-amber-100">
@@ -1711,12 +1518,11 @@ export default function AiStudy({ open, onClose }) {
             </div>
           )}
 
-          {submittedMode === "reading" && result?.status === "ok" && !result.reading && (
-            <p role="status" className="rounded border border-amber-700 p-3">Thiếu đoạn văn, câu hỏi hoặc giới hạn từ để luyện Reading.</p>
-          )}
-
           {result && result.status === "ok" && result.reading && (
-            <ReadingPractice key={`reading-${resultVersion}`} reading={result.reading} />
+            <div className="space-y-3">
+              {(result.guide || result.note) && <p className="whitespace-pre-wrap text-sm text-slate-200">{[result.guide, result.note].filter(Boolean).join("\n\n")}</p>}
+              <ReadingPractice key={`reading-${resultVersion}`} reading={result.reading} />
+            </div>
           )}
 
           {result && result.status === "ok" && !result.reading && (
@@ -1769,58 +1575,38 @@ export default function AiStudy({ open, onClose }) {
           )}
         </div>
 
-        {uploadStatus === "uploaded" && sheetOpen && (
           <form
             onSubmit={handleSubmit}
             className="shrink-0 border-t border-slate-700 bg-slate-900/95 px-4 py-3.5 sm:px-6 space-y-3 shadow-[0_-12px_32px_rgba(2,6,23,0.75)]"
           >
             <div className="flex items-center justify-between gap-2">
               <label htmlFor={reqId} className="text-xs font-semibold uppercase tracking-wider text-sky-300">
-                Yêu cầu thêm (không bắt buộc)
+                Trò chuyện với AI Study
               </label>
-              <button
-                type="button"
-                onClick={() => setSheetOpen(false)}
-                className="rounded-lg px-2 py-1 text-xs text-slate-400 hover:bg-slate-800 hover:text-slate-200"
-              >
-                Thu gọn
+            </div>
+
+
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <input id={fileId} type="file" ref={fileInputRef} accept="image/jpeg,image/png,image/webp" hidden onChange={(e) => {
+                void startUpload(e.target.files?.[0]);
+                e.target.value = "";
+              }} />
+              <button type="button" disabled={loading || uploadStatus === "uploading" || attachments.length >= 2} onClick={() => fileInputRef.current?.click()} className="min-h-9 rounded-lg border border-slate-700 px-3 text-slate-200 disabled:opacity-50">
+                {uploadStatus === "uploading" ? "Đang tải ảnh…" : "Đính kèm ảnh"}
               </button>
+              {attachments.map(({ id, name }) => (
+                <button key={id} type="button" disabled={loading || uploadStatus === "uploading"} aria-label={`Bỏ ảnh ${name}`} title={name} onClick={() => setAttachments((prev) => prev.filter((item) => item.id !== id))} className="max-w-40 min-h-9 truncate rounded-lg bg-slate-800 px-2 text-slate-200 disabled:opacity-50">× {name}</button>
+              ))}
             </div>
-
-            <fieldset className="space-y-1">
-              <legend className="text-xs font-semibold text-slate-300">Chế độ luyện tập</legend>
-              <div className="flex flex-wrap gap-3 text-sm text-slate-200">
-                <label className="flex items-center gap-2"><input type="radio" name="study-mode" value="legacy" checked={studyMode === "legacy"} onChange={() => setStudyMode("legacy")} /> IELTS và bài tập cũ</label>
-                <label className="flex items-center gap-2"><input type="radio" name="study-mode" value="reading" checked={studyMode === "reading"} onChange={() => setStudyMode("reading")} /> IELTS Reading</label>
-              </div>
-            </fieldset>
-            <div className="flex flex-wrap gap-2">
-              {REQUEST_CHIPS.map((chip) => {
-                const selected = requestText.trim() === chip;
-                return (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => setRequestText(chip)}
-                    className={`min-h-9 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                      selected
-                        ? "border-sky-400 bg-sky-600/30 text-sky-200"
-                        : "border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500"
-                    }`}
-                  >
-                    {chip}
-                  </button>
-                );
-              })}
-            </div>
-
+            {uploadError && <p role="alert" className="text-xs text-red-300">{uploadError}</p>}
             <textarea
               id={reqId}
               rows={2}
+              readOnly={loading}
               maxLength={MAX_REQUEST_CHARS}
               value={requestText}
               onChange={(e) => setRequestText(e.target.value)}
-              placeholder="Ví dụ: Hướng dẫn bài 3.1 hoặc tạo bài nối từ..."
+              placeholder="Nhập câu hỏi hoặc yêu cầu..."
               className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 focus:outline-none"
             />
 
@@ -1830,11 +1616,11 @@ export default function AiStudy({ open, onClose }) {
               </span>
               <button
                 type="submit"
-                disabled={loading}
+                disabled={!canSend}
                 aria-busy={loading}
                 className="min-h-11 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:bg-slate-700 disabled:cursor-not-allowed px-6 py-2.5 text-sm font-semibold text-white transition-colors"
               >
-                {loading ? "Đang phân tích..." : "Bắt đầu"}
+                {loading ? "Đang trả lời..." : "Gửi"}
               </button>
             </div>
 
@@ -1848,7 +1634,6 @@ export default function AiStudy({ open, onClose }) {
               </div>
             )}
           </form>
-        )}
       </div>
     </dialog>
   );
