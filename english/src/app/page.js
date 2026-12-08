@@ -887,9 +887,18 @@ export default function Home() {
           type="button"
           onClick={() => setAiStudyOpen(true)}
           aria-label="Daily Test"
-          className="shrink-0 rounded-xl bg-sky-600 px-3 py-2 text-sm font-semibold text-white transition-colors hover:bg-sky-500 sm:px-5 sm:py-2.5"
+          className="group shrink-0 inline-flex items-start justify-center sm:inline-block w-14 h-11 sm:w-auto sm:h-auto rounded-xl bg-transparent sm:bg-sky-600 p-0 sm:px-5 sm:py-2.5 text-sm font-semibold text-white transition-colors sm:hover:bg-sky-500 whitespace-nowrap"
         >
-          Daily Test
+          <span
+            aria-hidden="true"
+            className="sm:hidden flex items-center w-full h-9 overflow-hidden rounded-xl bg-sky-600 transition-colors group-hover:bg-sky-500"
+          >
+            <span className="ai-study-ticker-track">
+              <span className="ai-study-ticker-icon">📋</span>
+              <span className="ai-study-ticker-text">Daily Test</span>
+            </span>
+          </span>
+          <span aria-hidden="true" className="hidden sm:inline">Daily Test</span>
         </button>
       </div>
       <DailyTest open={aiStudyOpen} onClose={() => setAiStudyOpen(false)} />
