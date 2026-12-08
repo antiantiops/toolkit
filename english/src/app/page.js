@@ -887,7 +887,7 @@ export default function Home() {
           type="button"
           onClick={() => setAiStudyOpen(true)}
           aria-label="Daily Test"
-          className="group shrink-0 inline-flex items-start justify-center sm:inline-block w-14 h-11 sm:w-auto sm:h-auto rounded-xl bg-transparent sm:bg-sky-600 p-0 sm:px-5 sm:py-2.5 text-sm font-semibold text-white transition-colors sm:hover:bg-sky-500 whitespace-nowrap"
+          className="group shrink-0 inline-flex items-start justify-center sm:inline-block w-11 h-11 sm:w-auto sm:h-auto rounded-xl bg-transparent sm:bg-sky-600 p-0 sm:px-5 sm:py-2.5 text-sm font-semibold text-white transition-colors sm:hover:bg-sky-500 whitespace-nowrap"
         >
           <span
             aria-hidden="true"

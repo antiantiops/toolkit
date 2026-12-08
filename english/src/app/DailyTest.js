@@ -25,6 +25,7 @@ export { answersCorrect as grade };
 export default function DailyTest({ open, onClose }) {
   const dialog = useRef(null);
   const opener = useRef(null);
+  const closeTimer = useRef(null);
   const [answers, setAnswers] = useState({});
   const [submitted, setSubmitted] = useState(false);
 
@@ -33,10 +34,31 @@ export default function DailyTest({ open, onClose }) {
     if (!el) return;
     if (open && !el.open) { opener.current = document.activeElement; el.showModal(); }
     if (!open && el.open) el.close();
+    return () => { clearTimeout(closeTimer.current); };
   }, [open]);
 
-  function close() { dialog.current?.close(); }
+  function finishClose() {
+    const el = dialog.current;
+    if (!el?.open) return;
+    clearTimeout(closeTimer.current);
+    closeTimer.current = null;
+    el.close();
+  }
+  function close() {
+    const el = dialog.current;
+    if (!el?.open || el.dataset.closing === "true") return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { finishClose(); return; }
+    el.dataset.closing = "true";
+    closeTimer.current = setTimeout(finishClose, 300);
+  }
+  function handleCancel(event) { event.preventDefault(); close(); }
+  function handleAnimationEnd(event) {
+    if (event.target === dialog.current && event.animationName === "ai-study-dialog-exit") finishClose();
+  }
   function handleClose() {
+    clearTimeout(closeTimer.current);
+    closeTimer.current = null;
+    delete dialog.current?.dataset.closing;
     onClose();
     requestAnimationFrame(() => opener.current?.focus?.());
   }
@@ -45,7 +67,7 @@ export default function DailyTest({ open, onClose }) {
   function reset() { setAnswers({}); setSubmitted(false); }
   const answered = questions.reduce((n, q, i) => n + Number(q.chunks ? (answers[i]?.length === q.chunks.length) : answers[i] !== undefined), 0);
 
-  return <dialog ref={dialog} onClose={handleClose} aria-labelledby="daily-test-title" className="mx-auto w-[calc(100%-1.5rem)] max-w-2xl max-h-[90dvh] rounded-2xl border border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-2xl backdrop:bg-slate-950/75">
+  return <dialog ref={dialog} onClose={handleClose} onCancel={handleCancel} onAnimationEnd={handleAnimationEnd} aria-labelledby="daily-test-title" className="ai-study-dialog mx-auto w-[calc(100%-1.5rem)] max-w-2xl max-h-[90dvh] rounded-2xl border border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-2xl backdrop:bg-slate-950/75">
     <div className="p-4 sm:p-6">
       <header className="mb-5 flex items-start justify-between gap-3">
         <div><h2 id="daily-test-title" className="text-xl font-bold">Daily Test</h2><p className="mt-1 text-sm text-slate-300">Bài kiểm tra 10 câu. Chọn một đáp án mỗi câu; câu sắp xếp thì chạm các cụm theo thứ tự đúng. Không cần nhập chữ.</p></div>
