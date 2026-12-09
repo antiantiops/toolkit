@@ -901,7 +901,7 @@ export default function Home() {
           <span aria-hidden="true" className="hidden sm:inline">Daily Test</span>
         </button>
       </div>
-      <DailyTest open={aiStudyOpen} onClose={() => setAiStudyOpen(false)} />
+      <DailyTest open={aiStudyOpen} onClose={() => setAiStudyOpen(false)} targetLang={targetLang} />
 
       {mode === "my-words" && <MyWords onLookup={word => lookupWord(word, "", false)} />}
 

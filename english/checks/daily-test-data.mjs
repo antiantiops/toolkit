@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { captureLesson, previousVietnamDate, readSources, saveQuiz, savedQuiz, validateQuiz } from '../src/lib/daily-test.mjs';
+import { captureLesson, previousVietnamDate, readSources, normalizeLesson, completeSources, fallbackKey, saveQuiz, savedQuiz, validateQuiz } from '../src/lib/daily-test.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'daily-test-'));
 process.env.CACHE_DIR = dir;
@@ -15,6 +15,14 @@ try {
   captureLesson('alice', 'grammar', { title: 'Past', rules: [{ rule: 'Use the past form.', examples: [{ english: 'She went home.', attachment: 'do not retain' }] }], gPreview: 'do not retain' }, d);
   captureLesson('bob', 'vocab', [{ word: 'pending', pending: true }], d);
   assert.deepEqual(readSources('alice', '2026-12-08').grammar.rules[0].examples, ['She went home.']);
+  const savedPair = { vocab: normalizeLesson('vocab', [{ word: 'apple', meaning: 'táo', pending: true }, { word: ' pear ', meaning: 'lê', preview: 'ignored' }]), grammar: normalizeLesson('grammar', { rules: [{ rule: ' Past ', ruleVietnamese: 'quá khứ', examples: [{ english: 'She left.', image: 'ignored' }] }], gPreview: 'ignored' }) };
+  assert.equal(completeSources(savedPair), true);
+  assert.deepEqual(savedPair.vocab, [{ word: 'pear', meaning: 'lê', definition: '', example: '', synonyms: '', antonyms: '' }]);
+  assert.equal(completeSources({ vocab: [], grammar: savedPair.grammar }), false);
+  assert.equal(completeSources({ vocab: savedPair.vocab, grammar: normalizeLesson('grammar', { gPreview: 'preview only' }) }), false);
+  assert.notEqual(fallbackKey('2026-12-08', savedPair), fallbackKey('2026-12-08', { ...savedPair, vocab: [{ word: 'plum' }] }));
+  assert.equal(fallbackKey('2026-12-08', savedPair), fallbackKey('2026-12-08', savedPair));
+  assert.notEqual(fallbackKey('2026-12-08', savedPair), fallbackKey('2026-12-07', savedPair));
   assert.equal(readSources('alice', '2026-12-08').grammar.gPreview, undefined);
   assert.deepEqual(Object.keys(readSources('alice', '2026-12-08')).sort(), ['grammar', 'vocab']);
   assert.deepEqual(readSources('bob', '2026-12-08'), {});
@@ -28,5 +36,14 @@ try {
   assert.throws(() => validateQuiz([{ ...q[0], explanation: ' ' }, ...q.slice(1)]));
   assert.deepEqual(saveQuiz('alice', '2026-12-08', { questions: clean }), savedQuiz('alice', '2026-12-08'));
   assert.equal(savedQuiz('bob', '2026-12-08'), null);
+  const keyA = fallbackKey('2026-12-08', savedPair), keyB = fallbackKey('2026-12-08', { ...savedPair, vocab: [{ word: 'plum' }] });
+  assert.deepEqual(saveQuiz('alice', keyA, { sourceKind: 'saved', questions: clean }), savedQuiz('alice', keyA));
+  assert.deepEqual(saveQuiz('alice', keyB, { sourceKind: 'saved', questions: clean.slice(0, 1) }), savedQuiz('alice', keyB));
+  assert.deepEqual(saveQuiz('bob', keyA, { sourceKind: 'saved', questions: clean }), savedQuiz('bob', keyA));
+  assert.deepEqual(saveQuiz('alice', fallbackKey('2026-12-07', savedPair), { sourceKind: 'saved', questions: clean }), savedQuiz('alice', fallbackKey('2026-12-07', savedPair)));
+  const dated = { sourceKind: 'dated', questions: clean };
+  saveQuiz('alice', '2026-12-09', dated);
+  saveQuiz('alice', '2026-12-09', { sourceKind: 'saved', questions: clean.slice(0, 1) });
+  assert.deepEqual(savedQuiz('alice', '2026-12-09'), dated);
   console.log('daily-test data checks passed');
 } finally { rmSync(dir, { recursive: true, force: true }); }

@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { createHash as createHashImpl } from 'node:crypto';
 import { mkdirSync, chmodSync } from 'node:fs';
 import path from 'node:path';
 
@@ -24,12 +25,19 @@ export function previousVietnamDate(now = new Date()) {
   const day = new Date(now.getTime() - 86400000);
   return vietnamDate(day);
 }
+export function normalizeLesson(mode, value) {
+  if (mode === 'vocab') return bounded(value, 24).filter(w => !w?.pending && text(w?.word)).map(w => ({ word: text(w.word, 100), meaning: text(w.meaning, 180), definition: text(w.definition, 300), example: text(w.example, 300), synonyms: text(w.synonyms, 140), antonyms: text(w.antonyms, 140) }));
+  if (mode === 'grammar') return { title: text(value?.title, 180), rules: bounded(value?.rules, 8).map(r => ({ rule: text(r?.rule), explanation: text(r?.ruleVietnamese, 300), examples: bounded(r?.examples, 3).map(e => text(e?.english, 220)).filter(Boolean) })).filter(r => r.rule || r.examples.length), mistakes: bounded(value?.commonMistakes, 6).map(m => ({ wrong: text(m?.wrong, 220), right: text(m?.right, 220), reason: text(m?.reason, 220) })).filter(m => m.wrong && m.right) };
+  return null;
+}
+export function completeSources(sources) { return !!sources?.vocab?.length && !!(sources?.grammar?.rules?.length || sources?.grammar?.mistakes?.length); }
+export function fallbackKey(sourceDate, sources) { return `${sourceDate}:saved:${createHash(JSON.stringify(sources))}`; }
+function createHash(value) { return createHashImpl('sha256').update(value).digest('hex'); }
+
 export function captureLesson(owner, mode, value, now = new Date()) {
   try {
     if (!owner || !['vocab', 'grammar'].includes(mode)) return;
-    const data = mode === 'vocab'
-      ? bounded(value, 24).filter(w => !w?.pending && text(w?.word)).map(w => ({ word: text(w.word, 100), meaning: text(w.meaning, 180), definition: text(w.definition, 300), example: text(w.example, 300), synonyms: text(w.synonyms, 140), antonyms: text(w.antonyms, 140) }))
-      : { title: text(value?.title, 180), rules: bounded(value?.rules, 8).map(r => ({ rule: text(r?.rule), explanation: text(r?.ruleVietnamese, 300), examples: bounded(r?.examples, 3).map(e => text(e?.english, 220)).filter(Boolean) })).filter(r => r.rule || r.examples.length), mistakes: bounded(value?.commonMistakes, 6).map(m => ({ wrong: text(m?.wrong, 220), right: text(m?.right, 220), reason: text(m?.reason, 220) })).filter(m => m.wrong && m.right) };
+    const data = normalizeLesson(mode, value);
     if (mode === 'vocab' ? !data.length : !data.rules.length && !data.mistakes.length) return;
     const db = store();
     db.prepare('INSERT INTO lessons VALUES(?,?,?,?,?) ON CONFLICT(owner,day,mode) DO UPDATE SET data=excluded.data,captured=excluded.captured').run(owner, vietnamDate(now), mode, JSON.stringify(data), now.getTime());

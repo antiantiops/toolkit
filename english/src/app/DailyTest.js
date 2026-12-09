@@ -8,7 +8,7 @@ export const isCorrect = (question, answer) => Array.isArray(question.answer)
 export const answersCorrect = (answers, quiz = []) => quiz.reduce((score, q, i) => score + Number(isCorrect(q, answers[i])), 0);
 export { answersCorrect as grade };
 
-export default function DailyTest({ open, onClose }) {
+export default function DailyTest({ open, onClose, targetLang }) {
   const dialog = useRef(null);
   const opener = useRef(null);
   const closeTimer = useRef(null);
@@ -16,6 +16,7 @@ export default function DailyTest({ open, onClose }) {
   const [submitted, setSubmitted] = useState(false);
   const [quiz, setQuiz] = useState(null);
   const [sourceDate, setSourceDate] = useState("");
+  const [sourceKind, setSourceKind] = useState("dated");
   const [missing, setMissing] = useState([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -33,12 +34,12 @@ export default function DailyTest({ open, onClose }) {
     if (!open) return;
     const controller = new AbortController();
     setLoading(true); setError(""); setMissing([]); setQuiz(null); setAnswers({}); setSubmitted(false); setSourceDate("");
-    fetch("/api/daily-test", { method: "POST", signal: controller.signal }).then(async response => {
+    fetch(`/api/daily-test?targetLang=${encodeURIComponent(targetLang || "")}`, { method: "POST", signal: controller.signal }).then(async response => {
       if (!response.ok) throw new Error(`Yêu cầu thất bại (${response.status})`);
       return response.json();
     }).then(data => {
       if (!controller.signal.aborted) {
-        setSourceDate(data.sourceDate || ""); setMissing(data.missing || []);
+        setSourceDate(data.sourceDate || ""); setSourceKind(data.sourceKind || "dated"); setMissing(data.missing || []);
         if (!data.missing?.length && Array.isArray(data.questions)) setQuiz(data.questions);
       }
     }).catch(err => { if (!controller.signal.aborted) setError(err.message || "Không tải được bài kiểm tra."); })
@@ -83,8 +84,8 @@ export default function DailyTest({ open, onClose }) {
         <div><h2 id="daily-test-title" className="text-xl font-bold">Daily Test</h2><p className="mt-1 text-sm text-slate-300">Bài kiểm tra 10 câu. Chọn một đáp án mỗi câu; câu sắp xếp thì chạm các cụm theo thứ tự đúng. Không cần nhập chữ.</p></div>
         <button type="button" onClick={close} aria-label="Đóng bài kiểm tra" className="rounded-lg px-3 py-2 text-slate-300 hover:bg-slate-800">Đóng</button>
       </header>
-      {loading ? <p role="status" aria-live="polite" className="py-8 text-center">Đang tải bài kiểm tra…</p> : error ? <div role="alert" className="py-6 text-center"><p>{error}</p><button type="button" onClick={() => setRetry(value => value + 1)} className="mt-3 rounded-xl bg-sky-600 px-4 py-2 font-semibold">Thử lại</button></div> : missing.length ? <p role="status" className="py-8 text-center">Thiếu dữ liệu {missingNames} cho ngày {sourceDate}.</p> : quiz ? <>
-        <p className="mb-4 text-sm text-slate-300">Bài kiểm tra ngày {sourceDate}</p>
+      {loading ? <p role="status" aria-live="polite" className="py-8 text-center">Đang tải bài kiểm tra…</p> : error ? <div role="alert" className="py-6 text-center"><p>{error}</p><button type="button" onClick={() => setRetry(value => value + 1)} className="mt-3 rounded-xl bg-sky-600 px-4 py-2 font-semibold">Thử lại</button></div> : missing.length ? <p role="status" className="py-8 text-center">Thiếu dữ liệu đang lưu: {missingNames}.</p> : quiz ? <>
+        <p className="mb-4 text-sm text-slate-300">{sourceKind === "saved" ? "Từ bài đang lưu" : `Bài kiểm tra ngày ${sourceDate}`}</p>
         <p aria-live="polite" className="mb-4 text-sm font-medium text-sky-300">{submitted ? `Kết quả: ${answersCorrect(answers, quiz)}/${quiz.length}` : `Đã trả lời ${answered}/${quiz.length}`}</p>
         <div className="max-h-[58dvh] space-y-4 overflow-y-auto pr-1">
           {quiz.map((q, i) => <fieldset key={i} className="rounded-xl border border-slate-700 p-4" disabled={submitted}>
