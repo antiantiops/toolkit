@@ -9,11 +9,11 @@ process.env.CACHE_DIR = dir;
 const api = await import('../src/lib/daily-test.mjs');
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 const quiz = Array.from({ length: 10 }, (_, i) => i < 4 ? ({ type: 'Từ vựng', prompt: `v${i}`, choices: ['a','b','c','d'], answer: i % 4, explanation: `secret${i}` }) : i < 7 ? ({ type: 'Đọc hiểu', prompt: `r${i}`, choices: ['a','b','c','d'], answer: 0, explanation: 'secret' }) : ({ type: 'Ngữ pháp', prompt: `g${i}`, chunks: ['one','two'], answer: [1,0], explanation: 'secret' }));
-test('weekday schedule and safe immutable one-shot persistence', () => {
-  assert.equal(api.isExamDay('2026-12-07'), true);
-  assert.equal(api.isExamDay('2026-12-10'), true);
-  assert.equal(api.isExamDay('2026-12-11'), false);
-  assert.equal(api.isExamDay('2026-12-13'), false);
+test('daily schedule and safe immutable one-shot persistence', () => {
+  for (const day of ['2026-12-07','2026-12-08','2026-12-09','2026-12-10','2026-12-11','2026-12-12','2026-12-13']) {
+    assert.equal(api.isExamDay(day), true, day);
+  }
+  assert.equal(api.isExamDay('2026-02-30'), false);
   const pinned = api.pinDailyAttempt('a', '2026-12-07', quiz);
   assert.equal(api.publicDailyAttempt(pinned).quiz[0].answer, undefined);
   assert.equal(api.publicDailyAttempt(pinned).quiz[0].explanation, undefined);

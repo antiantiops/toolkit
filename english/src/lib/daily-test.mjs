@@ -62,9 +62,7 @@ export function saveQuiz(owner, day, quiz) {
 
 const validDay = day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(`${day}T00:00:00Z`)) && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day;
 export function isExamDay(day) {
-  if (!validDay(day)) return false;
-  const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
-  return weekday >= 1 && weekday <= 4;
+  return validDay(day);
 }
 function readAttempt(owner, day) {
   const row = store().prepare('SELECT day,quiz,result FROM daily_attempts WHERE owner=? AND day=?').get(owner, day);
