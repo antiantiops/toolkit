@@ -3,8 +3,12 @@ name: Build and Push 9router Image
 on:
   push:
     branches: [master]
+    paths:
+      - .github/workflows/build-9router.yml
   pull_request:
     branches: [master]
+    paths:
+      - .github/workflows/build-9router.yml
   workflow_dispatch:
     inputs:
       router_version:
@@ -14,10 +18,10 @@ on:
 
 env:
   IMAGE_NAME: antiantiops/9router
-  # Updated by 9router Release Watch from decolua/9router GitHub tags.
+  # Updated by 9router Release Watch from verified decolua/9router source pins.
   DEFAULT_ROUTER_VERSION: "0.6.1"
   DEFAULT_ROUTER_TAG: "v0.6.1"
-  DEFAULT_ROUTER_COMMIT: "d70dace44f86d7bb7d0c8712ab706c1a58afe8ba"
+  DEFAULT_ROUTER_COMMIT: "2fb8f56fc8c3ea1a6c583e13a6dd46f8788563ce"
 
 jobs:
   build-and-push:
@@ -32,8 +36,9 @@ jobs:
       - name: Select immutable upstream source
         id: router
         shell: bash
+        env:
+          VERSION: ${{ inputs.router_version || env.DEFAULT_ROUTER_VERSION }}
         run: |
-          VERSION='${{ inputs.router_version || env.DEFAULT_ROUTER_VERSION }}'
           if [[ "$VERSION" != "${{ env.DEFAULT_ROUTER_VERSION }}" ]]; then
             echo "Manual versions are not supported until a matching tag/SHA is supplied." >&2
             exit 1
@@ -50,21 +55,25 @@ jobs:
           path: upstream
           fetch-depth: 1
 
-      - name: Verify upstream tag and package version
+      - name: Verify upstream commit and package versions
         working-directory: upstream
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = '${{ steps.router.outputs.commit }}'
           test "$(node -p "require('./cli/package.json').version")" = '${{ steps.router.outputs.version }}'
+          test "$(node -p "require('./package.json').version")" = '${{ steps.router.outputs.version }}'
           echo "Building decolua/9router ${{ steps.router.outputs.tag }} at $(git rev-parse HEAD)"
 
       - name: Set up QEMU
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to Docker Hub
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKER_HUB_USERNAME }}
@@ -72,6 +81,7 @@ jobs:
 
       - name: Extract Docker metadata
         id: meta
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE_NAME }}
@@ -85,6 +95,7 @@ jobs:
             org.opencontainers.image.version=${{ steps.router.outputs.tag }}
 
       - name: Build and push upstream image
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
         uses: docker/build-push-action@v6
         with:
           context: ./upstream
