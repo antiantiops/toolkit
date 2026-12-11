@@ -8,6 +8,7 @@ import { saveSession } from '../../app/api/session/storage';
 import { callJson } from './ai.js';
 import { runLesson } from './pipeline.js';
 import { normalizeTargetLang, DEFAULT_LANGUAGE } from './language.mjs';
+import { captureLesson } from '../daily-test.mjs';
 const jobs = globalThis.lessonJobs ||= new Map();
 const reply = (data, status = 200) => NextResponse.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 export function lessonRoutes(mode) {
@@ -16,6 +17,7 @@ export function lessonRoutes(mode) {
     after(async () => {
       await runLesson(job, callJson);
       if (job.status === 'completed') for(const entry of lessonSpeech(job.result)) {try{saveSpeech(job.owner,entry.text,entry.segments);}catch{console.error('[speech-cache] write failed');}}
+      if (job.status === 'completed' && mode === 'grammar') captureLesson(job.owner, 'grammar', job.result);
       if (job.status === 'completed') {
         const sessionPayload = {
           [mode]: job.result,

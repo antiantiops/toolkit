@@ -29,7 +29,7 @@ import ListeningText from "./ListeningText";
 import ListeningSpotify from "./ListeningSpotify";
 import BusinessPractice from "./BusinessPractice";
 import MyWords, { rememberEnglish } from "./MyWords";
-import AiStudy from "./AiStudy";
+import DailyTest from "./DailyTest";
 import { meanings, complete } from "../lib/lookup/local";
 import { translatePage } from "../lib/lookup/page-ui.mjs";
 
@@ -886,7 +886,7 @@ export default function Home() {
         <button
           type="button"
           onClick={() => setAiStudyOpen(true)}
-          aria-label="AI Study"
+          aria-label="Daily Test"
           className="group shrink-0 inline-flex items-start justify-center sm:inline-block w-11 h-11 sm:w-auto sm:h-auto rounded-xl bg-transparent sm:bg-sky-600 p-0 sm:px-5 sm:py-2.5 text-sm font-semibold text-white transition-colors sm:hover:bg-sky-500 whitespace-nowrap"
         >
           <span
@@ -894,14 +894,14 @@ export default function Home() {
             className="sm:hidden flex items-center w-full h-9 overflow-hidden rounded-xl bg-sky-600 transition-colors group-hover:bg-sky-500"
           >
             <span className="ai-study-ticker-track">
-              <span className="ai-study-ticker-icon">✨</span>
-              <span className="ai-study-ticker-text">AI tự học</span>
+              <span className="ai-study-ticker-icon">📋</span>
+              <span className="ai-study-ticker-text">Daily Test</span>
             </span>
           </span>
-          <span aria-hidden="true" className="hidden sm:inline">✨</span><span className="hidden sm:inline"> AI Study</span>
+          <span aria-hidden="true" className="hidden sm:inline">Daily Test</span>
         </button>
       </div>
-      <AiStudy open={aiStudyOpen} onClose={() => setAiStudyOpen(false)} />
+      <DailyTest open={aiStudyOpen} onClose={() => setAiStudyOpen(false)} targetLang={targetLang} />
 
       {mode === "my-words" && <MyWords onLookup={word => lookupWord(word, "", false)} />}
 

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import vm from 'node:vm';
 import {validSegments,lessonSpeech} from '../src/lib/speech-segments.mjs';
 const text='Chủ ngữ he/she/it đi với is.';
 const segments=[{text:'Chủ ngữ ',lang:'vi-VN'},{text:'he/she/it',lang:'en-US'},{text:' đi với ',lang:'vi-VN'},{text:'is.',lang:'en-US'}];
@@ -10,4 +12,28 @@ assert(!validSegments(text,[{text:text.trim().replace(' ','  '),lang:'vi-VN'}]))
 assert.equal(lessonSpeech({explanation:text,speech:[{text,segments}]}).length,1);
 assert.equal(lessonSpeech({explanation:'other',speech:[{text,segments}]}).length,0);
 assert.equal(lessonSpeech({explanation:text,speech:[{text,segments:[{text:'rewritten',lang:'vi-VN'}]}]}).length,0);
-console.log('PASS exact text, language allowlist, whitespace preservation, lesson-bound metadata');
+const source=readFileSync(new URL('../src/app/SpeakBtn.js',import.meta.url),'utf8');
+const start=source.indexOf('function splitSpeechChunks('),end=source.indexOf('\n if(run!==tts.run)return;\n const trimmedWord=',start);
+assert(start>=0&&end>start,'speaker source branch found');
+const branch=source.slice(start,end).replace('async function speak(', 'globalThis.speak=async function speak(')+'\n return;\n}';
+const payloads=[],requests=[];
+const context={globalThis:null,URL,Audio:function(){this.pause=()=>{};},fetch:async(url,options)=>{payloads.push(JSON.parse(options.body).text);requests.push(JSON.parse(options.body).text);return{ok:true,json:async()=>({segments:[{text:JSON.parse(options.body).text,lang:'vi-VN'}]})};},validSegments:(chunk,parts)=>parts.length===1&&parts[0].text===chunk&&parts[0].lang==='vi-VN',hasSpeech:()=>false,joinSpeech:()=>({}),tts:{audio:null,cache:new Map(),oxfordMeta:new Map(),segments:new Map(),joined:new Map(),run:0,cancel:null}};
+context.globalThis=context;
+vm.runInNewContext(`${branch};globalThis.tts.audio={pause(){}};globalThis.stop=()=>++tts.run;globalThis.joinSpeech=()=>({});globalThis.hasSpeech=()=>false;globalThis.AudioContext=class{decodeAudioData(){} close(){}};globalThis.URL={createObjectURL:()=> 'blob:test',revokeObjectURL(){}};`,context);
+// Return before playback; capture real speaker request branch and avoid provider calls.
+const speaker=context.speak;
+const long='Từ tiếng Việt '.repeat(100);
+await speaker(long,'vi-VN',null,true);
+assert(payloads.length>1);
+assert(payloads.every(chunk=>chunk.length<=1000));
+assert.equal(payloads.join(' '),long.trim().replace(/\\s+/g,' '));
+payloads.length=0;requests.length=0;
+context.tts.joined.clear();context.tts.segments.clear();
+await speaker('xin chào','vi-VN',null,true);
+assert.deepEqual(requests,['xin chào']);
+payloads.length=0;requests.length=0;
+const whitespace=' '.repeat(1001)+'xin chào';
+context.tts.joined.clear();context.tts.segments.clear();
+await speaker(whitespace,'vi-VN',null,true);
+assert.deepEqual(requests,['xin chào']);
+console.log('PASS exact text, language allowlist, whitespace preservation, lesson-bound metadata, bounded Vietnamese speaker requests');

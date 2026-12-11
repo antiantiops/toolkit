@@ -61,7 +61,7 @@ function splitSpeechChunks(text,max=1000){
 async function speak(text,lang,ready,preferOxford=true){
  const run=stop();tts.audio ||= new Audio();
  const trimmed=String(text??'').trim();
- const isLong=!preferOxford&&trimmed.length>1000;
+ const isLong=(lang==='vi-VN'||!preferOxford)&&(lang==='vi-VN'?String(text??'').length:trimmed.length)>1000;
  let url;
  if(lang==='vi-VN'||isLong){
   const key=isLong?`${lang}|long|${trimmed}`:`${lang}|${text}`;
