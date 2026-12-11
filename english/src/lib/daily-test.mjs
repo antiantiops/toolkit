@@ -14,8 +14,9 @@ function store() {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
   db = new DatabaseSync(file);
+  db.exec('PRAGMA busy_timeout=5000');
   chmodSync(file, 0o600);
-  db.exec('CREATE TABLE IF NOT EXISTS lessons(owner TEXT NOT NULL, day TEXT NOT NULL, mode TEXT NOT NULL, data TEXT NOT NULL, captured INTEGER NOT NULL, PRIMARY KEY(owner,day,mode)); CREATE TABLE IF NOT EXISTS quizzes(owner TEXT NOT NULL, day TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner,day))');
+  db.exec('CREATE TABLE IF NOT EXISTS lessons(owner TEXT NOT NULL, day TEXT NOT NULL, mode TEXT NOT NULL, data TEXT NOT NULL, captured INTEGER NOT NULL, PRIMARY KEY(owner,day,mode)); CREATE TABLE IF NOT EXISTS quizzes(owner TEXT NOT NULL, day TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(owner,day)); CREATE TABLE IF NOT EXISTS daily_attempts(owner TEXT NOT NULL, day TEXT NOT NULL, quiz TEXT NOT NULL, result TEXT, PRIMARY KEY(owner,day))');
   return db;
 }
 export function vietnamDate(now = new Date()) {
@@ -57,6 +58,62 @@ export function saveQuiz(owner, day, quiz) {
   const db = store();
   db.prepare('INSERT OR IGNORE INTO quizzes VALUES(?,?,?)').run(owner, day, JSON.stringify(quiz));
   return savedQuiz(owner, day);
+}
+
+const validDay = day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) && !Number.isNaN(Date.parse(`${day}T00:00:00Z`)) && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day;
+export function isExamDay(day) {
+  if (!validDay(day)) return false;
+  const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
+  return weekday >= 1 && weekday <= 4;
+}
+function readAttempt(owner, day) {
+  const row = store().prepare('SELECT day,quiz,result FROM daily_attempts WHERE owner=? AND day=?').get(owner, day);
+  return row ? { day: row.day, quiz: JSON.parse(row.quiz), result: row.result === null ? null : JSON.parse(row.result) } : null;
+}
+export function dailyAttempt(owner, day) {
+  return owner && validDay(day) ? readAttempt(owner, day) : null;
+}
+export function pinDailyAttempt(owner, day, quiz) {
+  if (!owner || !validDay(day) || !Array.isArray(quiz)) return null;
+  const snapshot = validateQuiz(quiz);
+  const db = store();
+  db.prepare('INSERT OR IGNORE INTO daily_attempts(owner,day,quiz,result) VALUES(?,?,?,NULL)').run(owner, day, JSON.stringify(snapshot));
+  return readAttempt(owner, day);
+}
+export function submitDailyAttempt(owner, day, answers) {
+  const attempt = dailyAttempt(owner, day);
+  if (!attempt) return null;
+  if (attempt.result) return attempt;
+  if (!Array.isArray(answers) || answers.length !== attempt.quiz.length) return null;
+  let score = 0;
+  for (let i = 0; i < attempt.quiz.length; i++) {
+    const q = attempt.quiz[i], answer = answers[i];
+    if (Array.isArray(q.choices)) {
+      if (!Number.isInteger(answer) || answer < 0 || answer >= q.choices.length) return null;
+      if (answer === q.answer) score++;
+    } else {
+      if (!Array.isArray(answer) || answer.length !== q.chunks.length || answer.some(x => !Number.isInteger(x) || x < 0 || x >= q.chunks.length) || new Set(answer).size !== q.chunks.length) return null;
+      if (answer.every((x, j) => x === q.answer[j])) score++;
+    }
+  }
+  store().prepare('UPDATE daily_attempts SET result=? WHERE owner=? AND day=? AND result IS NULL').run(JSON.stringify({ answers, score }), owner, day);
+  return readAttempt(owner, day);
+}
+export function dailyHistory(owner, day) {
+  if (!owner || !validDay(day)) return [];
+  const start = new Date(`${day}T00:00:00Z`);
+  start.setUTCDate(start.getUTCDate() - 9);
+  return store().prepare('SELECT day,quiz,result FROM daily_attempts WHERE owner=? AND day>=? AND day<=? AND result IS NOT NULL ORDER BY day ASC').all(owner, start.toISOString().slice(0, 10), day).map(r => ({ day: r.day, quiz: JSON.parse(r.quiz), result: JSON.parse(r.result) }));
+}
+export function pruneDailyAttempts(day) {
+  if (!validDay(day)) return;
+  const cutoff = new Date(`${day}T00:00:00Z`);
+  cutoff.setUTCDate(cutoff.getUTCDate() - 9);
+  store().prepare('DELETE FROM daily_attempts WHERE day<?').run(cutoff.toISOString().slice(0, 10));
+}
+export function publicDailyAttempt(attempt) {
+  if (!attempt) return null;
+  return { day: attempt.day, quiz: attempt.quiz.map(q => ({ type: q.type, prompt: q.prompt, ...(q.choices ? { choices: q.choices } : { chunks: q.chunks }), ...(attempt.result ? { answer: q.answer, explanation: q.explanation } : {}) })), result: attempt.result };
 }
 export function validateQuiz(input) {
   if (!Array.isArray(input) || input.length !== 10) throw new Error('invalid quiz');
