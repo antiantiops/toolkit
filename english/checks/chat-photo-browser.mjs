@@ -1,0 +1,21 @@
+import {chromium} from '/usr/local/lib/node_modules/playwright/index.mjs';
+import assert from 'node:assert/strict';
+import {mkdir} from 'node:fs/promises';
+const base=process.env.TEST_URL||'http://localhost:3097',out=process.env.ARTIFACT_DIR||'/tmp';
+await mkdir(out,{recursive:true});
+const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/XioAAAAASUVORK5CYII=','base64');
+const b=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox']});
+try{for(const width of [390,1440]){const p=await b.newPage({viewport:{width,height:844}});let calls=[];
+await p.route('**/api/chat**',async route=>{const req=route.request();if(req.url().includes('history='))return route.fulfill({json:{messages:[]}});if(req.url().includes('chat-words'))return route.fulfill({json:{enabled:true}});if(req.method()==='POST'){const body=req.postDataJSON();calls.push(body);const pending=await p.evaluate(()=>sessionStorage.getItem('lesson-chat-pending-v1'));assert.ok(JSON.parse(pending).imageSent);assert.ok(!pending.includes('data:image'));return route.fulfill({status:202,json:{status:'running',jobId:body.requestId}});}return route.fulfill({json:{status:'completed',answer:'Mock answer: photo received.'}});});
+await p.goto(base);await p.locator('#lesson-chat-toggle').click();const panel=p.locator('#lesson-chat-panel');await panel.waitFor({state:'visible'});
+const attach=panel.getByRole('button',{name:'Đính kèm ảnh'}),gallery=panel.locator('input[type=file]:not([capture])'),camera=panel.locator('input[capture=environment]');
+const img=panel.getByRole('img',{name:'Ảnh đính kèm'}),fixture={name:'tiny.png',mimeType:'image/png',buffer:png};
+await attach.click();await p.screenshot({path:`${out}/chat-photo-${width}-menu.png`});
+let picker=p.waitForEvent('filechooser');await panel.getByRole('button',{name:'Chọn ảnh',exact:true}).click();await (await picker).setFiles(fixture);
+await img.waitFor();assert.equal(calls.length,0);assert.equal(await gallery.count(),1);
+await panel.screenshot({path:`${out}/chat-photo-${width}-panel.png`});await p.screenshot({path:`${out}/chat-photo-${width}-preview.png`,fullPage:true});
+await panel.getByRole('button',{name:'Xóa ảnh đính kèm'}).click();await img.waitFor({state:'detached'});assert.equal(calls.length,0);
+await attach.click();picker=p.waitForEvent('filechooser');await panel.getByRole('button',{name:'Chụp ảnh',exact:true}).click();const chosen=await picker;assert.equal(await chosen.element().getAttribute('capture'),'environment');assert.equal(await camera.count(),1);await chosen.setFiles(fixture);
+await img.waitFor();await panel.getByRole('button',{name:'Gửi',exact:true}).click();await p.getByText('Mock answer: photo received.').waitFor();assert.equal(calls.length,1);assert.ok(calls[0].messages.at(-1).content.trim());assert.equal(calls[0].image,'data:image/png;base64,'+png.toString('base64'));
+await img.waitFor({state:'detached'});assert.equal(await p.evaluate(()=>sessionStorage.getItem('lesson-chat-pending-v1')),null);
+const overflow=await p.evaluate(()=>({doc:document.documentElement.scrollWidth,body:document.body.scrollWidth,client:document.documentElement.clientWidth}));assert.ok(overflow.doc<=overflow.client&&overflow.body<=overflow.client,`horizontal overflow ${JSON.stringify(overflow)}`);await p.screenshot({path:`${out}/chat-photo-${width}-full.png`,fullPage:true});await p.close();console.log('PASS',width,'capture, preview, no autosend, photo-only request, answer, removal, storage, overflow');}}finally{await b.close();}

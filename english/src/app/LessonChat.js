@@ -30,6 +30,37 @@ export default function LessonChat({ context }) {
   const [messages, setMessages] = useState([]);
   const historyEdited=useRef(false);
   const [input, setInput] = useState("");
+  const [photo, setPhoto] = useState(null);
+  const photoInput = useRef(null);
+  const cameraInput = useRef(null);
+  const [photoMenu, setPhotoMenu] = useState(false);
+  const photoTools = useRef(null);
+  const photoButton = useRef(null);
+  useEffect(() => {
+    if (!photoMenu) return;
+    const close = e => {
+      if (e.type === "pointerdown" && !photoTools.current?.contains(e.target)) setPhotoMenu(false);
+      if (e.key === "Escape") { setPhotoMenu(false); photoButton.current?.focus(); }
+    };
+    document.addEventListener("pointerdown", close);
+    document.addEventListener("keydown", close);
+    return () => { document.removeEventListener("pointerdown", close); document.removeEventListener("keydown", close); };
+  }, [photoMenu]);
+  const photoRead = useRef(0);
+  const choosePhoto = e => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const readId = ++photoRead.current;
+    if (!/^(image\/(jpeg|png|webp))$/.test(file.type) || file.size > 4 * 1024 * 1024) {
+      setError(t('Chỉ nhận ảnh JPEG, PNG hoặc WebP tối đa 4 MiB.'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => { if (photoRead.current === readId) { setPhoto({ name: file.name, data: reader.result }); setError(""); } };
+    reader.onerror = () => { if (photoRead.current === readId) setError(t('Không đọc được ảnh. Thử lại.')); };
+    reader.readAsDataURL(file);
+  };
   const [chatStatus,setChatStatus]=useState(()=>t('AI đang trả lời…'));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -58,6 +89,7 @@ export default function LessonChat({ context }) {
   const bubble = useRef(null);
   const [origin, setOrigin] = useState("bottom right");
   const toggleChat = (next) => {
+    if (!next) setPhotoMenu(false);
     if (panel.current && bubble.current) {
       const b = bubble.current.getBoundingClientRect();
       // Offset dimensions stay stable while the panel is scaled closed.
@@ -75,7 +107,8 @@ export default function LessonChat({ context }) {
   const send = async (e, question) => {
     e.preventDefault();
     if(pendingChat(targetLang)){await resumeChat();return;}
-    const text = question || input.trim();
+    const draft = input;
+    const text = question || draft.trim() || (photo ? t('Hãy mô tả ảnh này.') : '');
     if (!text || sending.current) return;
     historyEdited.current=true;
     sending.current = true;
@@ -83,10 +116,10 @@ export default function LessonChat({ context }) {
     const next = [...messages, { role: "user", content: text }];
     setMessages(next); setInput("");
     try {
-      const payload={messages:next.slice(-11),context,targetLang,requestId:crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(18)),n=>n.toString(16).padStart(2,'0')).join('')};
+      const payload={messages:next.slice(-11),context,targetLang,...(!question && photo ? {image:photo.data} : {}),requestId:crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(18)),n=>n.toString(16).padStart(2,'0')).join('')};
       const data=await requestChat(payload,setChatStatus);
-      setMessages([...next, { role: "assistant", content: data.answer }]);setSavedWords([]);setWordJob(data.wordJob||null);
-    } catch (e) { setMessages(messages); setInput(text); setError(e.message); }
+      setMessages([...next, { role: "assistant", content: data.answer }]);setSavedWords([]);setWordJob(data.wordJob||null);if(!question)setPhoto(current => current === photo ? null : current);
+    } catch (e) { setMessages(messages); setInput(draft); setError(e.message); }
     finally { setBusy(false); sending.current = false; }
   };
   const resumeChat=async()=>{const payload=pendingChat(targetLang);if(!payload||sending.current)return;sending.current=true;setBusy(true);setError('');setMessages(payload.messages);try{const data=await requestChat(payload.targetLang?payload:{...payload,targetLang},setChatStatus);setMessages([...payload.messages,{role:'assistant',content:data.answer}]);setInput('');setWordJob(data.wordJob||null);}catch(e){setError(e.message);}finally{sending.current=false;setBusy(false);}};
@@ -126,7 +159,7 @@ export default function LessonChat({ context }) {
         <button aria-label={t('Thu nhỏ chat')} onClick={() => toggleChat(false)} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-slate-300">✕</button>
       </header>
       <div role="log" aria-live="polite" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-sm">
-        {!messages.length && <p className="text-slate-400">{t('Hỏi thêm về câu, từ hoặc quy tắc đang học. Nội dung bài hiện tại được gửi cùng câu hỏi; không gửi ảnh hay toàn màn hình.')}</p>}
+        {!messages.length && <p className="text-slate-400">{t('Hỏi thêm về bài hiện tại. Chat chỉ gửi ảnh bạn đính kèm, không gửi ảnh chụp toàn màn hình.')}</p>}
         {messages.map((m, i) => <div key={i} className={m.role === "user" ? "chat-message-in ml-6 whitespace-pre-wrap break-words rounded-xl bg-blue-900/60 p-3 text-white" : "chat-message-in mr-3 whitespace-pre-wrap break-words rounded-xl bg-slate-800 p-3 leading-relaxed text-slate-100"}><div className="mb-1 text-xs font-semibold text-sky-300">{m.role === "user" ? t("Bạn") : t("AI")}</div>{m.role === "assistant" ? <ChatAnswer text={m.content} t={t} /> : m.content}</div>)}
         {busy && <div role="status" className="flex items-center gap-2 text-sky-300"><span className="chat-typing flex gap-1" aria-hidden="true"><i /><i /><i /></span><span>{chatStatus}</span></div>}
         {!!savedWords.length&&<div role="status" className="rounded-lg bg-teal-950 p-2 text-xs text-teal-200">{t('Đã lưu')} {savedWords.length} {t('từ/cụm vào My Words:')} {savedWords.map(w=>w.english).join(', ')}. <button onClick={undoWords} className="min-h-11 underline">{t('Hoàn tác')}</button></div>}
@@ -134,7 +167,7 @@ export default function LessonChat({ context }) {
       </div>
       <form onSubmit={send} className="relative flex shrink-0 items-center gap-1 border-t border-slate-700 p-2">
         <div ref={tools} className="contents">
-          <button ref={toolsButton} type="button" aria-label={t('Công cụ và câu hỏi gợi ý')} aria-expanded={toolsOpen} aria-controls="lesson-chat-tools" onClick={() => setToolsOpen(v => !v)} data-tools-open={toolsOpen} className="chat-tools-hint relative flex h-11 w-6 shrink-0 items-center justify-center rounded-md text-base text-sky-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300"><svg data-chat-tools-icon="vertical-dots" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" className="chat-tools-dots shrink-0"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg><svg aria-hidden="true" data-chat-tools-icon="glowing-bulb" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="chat-tools-bulb absolute text-amber-300"><path d="M9 17h6m-5 3h4M9 14c0-2-3-3-3-6a6 6 0 0 1 12 0c0 3-3 4-3 6v1H9z" fill="currentColor" fillOpacity=".22" /><path d="M12 1V0M3 3 1.5 1.5M21 3l1.5-1.5M3 9H1m20 0h2" /></svg></button>
+          <button ref={toolsButton} type="button" aria-label={t('Công cụ và câu hỏi gợi ý')} aria-expanded={toolsOpen} aria-controls="lesson-chat-tools" onClick={() => { setPhotoMenu(false); setToolsOpen(v => !v); }} data-tools-open={toolsOpen} className="chat-tools-hint relative flex h-11 w-6 shrink-0 items-center justify-center rounded-md text-base text-sky-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300"><svg data-chat-tools-icon="vertical-dots" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" className="chat-tools-dots shrink-0"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg><svg aria-hidden="true" data-chat-tools-icon="glowing-bulb" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="chat-tools-bulb absolute text-amber-300"><path d="M9 17h6m-5 3h4M9 14c0-2-3-3-3-6a6 6 0 0 1 12 0c0 3-3 4-3 6v1H9z" fill="currentColor" fillOpacity=".22" /><path d="M12 1V0M3 3 1.5 1.5M21 3l1.5-1.5M3 9H1m20 0h2" /></svg></button>
           {toolsOpen && <div id="lesson-chat-tools" aria-label={t('Công cụ chat')} className="absolute bottom-full left-3 right-3 z-10 mb-2 max-h-[40dvh] overflow-y-auto rounded-xl border border-slate-600 bg-slate-950 p-1 shadow-xl">
             <div data-chat-settings className="border-b border-slate-700 px-3 py-2">
               <label className="flex min-h-11 items-center gap-2 text-sm text-slate-300"><input type="checkbox" checked={autoWords} onChange={changeAutoWords}/>{t('Tự lưu từ vào My Words')}</label>
@@ -145,8 +178,18 @@ export default function LessonChat({ context }) {
             <button type="button" disabled={busy} onClick={() => { setMessages([]); setError(""); setToolsOpen(false); toolsButton.current?.focus(); }} className="w-full border-t border-slate-700 px-3 py-3 text-left text-sm text-red-300 disabled:opacity-40">{t('Xóa chat')}</button>
           </div>}
         </div>
-        <textarea ref={inputArea} aria-label={t('Câu hỏi cho AI')} value={input} onChange={e => setInput(e.target.value)} maxLength={4000} rows={1} placeholder={t('Vì sao câu này dùng thì đó?')} className="min-w-0 flex-1 resize-none rounded-lg border border-slate-600 bg-slate-950 px-3 py-3 text-sm text-white" />
-        <button disabled={busy || !input.trim()} className="h-11 shrink-0 rounded-lg bg-blue-600 px-3 text-sm font-semibold disabled:opacity-40">{t('Gửi')}</button>
+        <div ref={photoTools} className="contents">
+        <input ref={photoInput} type="file" accept="image/jpeg,image/png,image/webp" onChange={choosePhoto} hidden />
+        <input ref={cameraInput} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={choosePhoto} hidden />
+        <button ref={photoButton} type="button" aria-label={t('Đính kèm ảnh')} aria-expanded={photoMenu} aria-controls="lesson-chat-photos" onClick={() => { setToolsOpen(false); setPhotoMenu(open => !open); }} disabled={busy} className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-sky-200 hover:bg-slate-800 disabled:opacity-40"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9" r="1.5"/><path d="m4 17 5-4 3 2 4-5 5 5"/></svg></button>
+        {photoMenu && <div id="lesson-chat-photos" className="absolute bottom-full left-2 z-20 mb-2 rounded-lg border border-slate-600 bg-slate-950 p-1 shadow-xl">
+          <button type="button" className="block min-h-11 w-full rounded px-3 text-left text-sm text-white hover:bg-slate-800" onClick={() => { setPhotoMenu(false); photoInput.current?.click(); photoButton.current?.focus(); }}>{t('Chọn ảnh')}</button>
+          <button type="button" className="block min-h-11 w-full rounded px-3 text-left text-sm text-white hover:bg-slate-800" onClick={() => { setPhotoMenu(false); cameraInput.current?.click(); photoButton.current?.focus(); }}>{t('Chụp ảnh')}</button>
+        </div>}
+        </div>
+        {photo && <div className="absolute bottom-full left-2 mb-2 flex items-center gap-2 rounded-lg bg-slate-800 p-1"><img src={photo.data} alt={t('Ảnh đính kèm')} className="h-14 w-14 rounded object-cover"/><button type="button" aria-label={t('Xóa ảnh đính kèm')} disabled={busy} onClick={() => {photoRead.current++;setPhoto(null);photoButton.current?.focus();}} className="min-h-11 min-w-11 text-white">×</button></div>}
+        <textarea ref={inputArea} aria-label={t('Câu hỏi cho AI')} value={input} onChange={e => setInput(e.target.value)} maxLength={4000} rows={1} placeholder={t('Hỏi AI…')} className="min-w-0 flex-1 resize-none rounded-lg border border-slate-600 bg-slate-950 px-3 py-3 text-sm text-white" />
+        <button disabled={busy || (!input.trim() && !photo)} className="h-11 shrink-0 rounded-lg bg-blue-600 px-3 text-sm font-semibold disabled:opacity-40">{t('Gửi')}</button>
       </form>
     </section>}
   </>;

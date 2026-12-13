@@ -21,12 +21,10 @@ export function languageInstruction(targetLang) {
 - For practice and exported practice prompts, ask one question at a time and wait. If the learner is wrong or incomplete, stay on the SAME question, explain each error briefly in ${promptName}, give hints and require a revised complete answer. Repeat until the learner submits an answer correct in meaning, grammar, tense, word form, spelling and all task requirements. Accept valid natural alternatives, not only an exact model answer. Never count your own correction as learner success or advance while errors remain. Correction attempts do not count as new questions.`;
 }
 
-export async function generate(request) {
+export async function generate(request, validated) {
   try {
-    const body = await request.text();
-    if (body.length > 250000) return NextResponse.json({ error: "Nội dung quá dài" }, { status: 413 });
-    const parsed = JSON.parse(body);
-    const { messages, context } = parsed;
+    const parsed = validated;
+    const { messages, context, image } = parsed;
     const targetLang = normalizeTargetLang(parsed.targetLang);
     if (!targetLang || !Array.isArray(messages) || !messages.length || messages.length > 12 || messages.some(m => !m || !["user", "assistant"].includes(m.role) || typeof m.content !== "string" || !m.content.trim() || m.content.length > (m.role === "assistant" ? 16000 : 4000)) || !context || typeof context !== "object" || JSON.stringify(context).length > 50000) {
       return NextResponse.json({ error: "Nội dung chat không hợp lệ" }, { status: 400 });
@@ -46,7 +44,8 @@ export async function generate(request) {
       signal: AbortSignal.timeout(90000),
       body: JSON.stringify({ model: process.env.NINEROUTER_MODEL || "ag/gemini-3.8-flash-high", stream: false, temperature: .3, max_tokens: 1200, messages: [
         ...systemMessages,
-        ...messages,
+        ...messages.slice(0,-1),
+        image ? { ...messages.at(-1), content: [{ type: 'text', text: messages.at(-1).content }, { type: 'image_url', image_url: { url: image } }] } : messages.at(-1),
       ] }),
     });
     if (!response.ok) return NextResponse.json({ error: `AI tạm lỗi (${response.status}). Thử lại sau.` }, { status: 502 });
