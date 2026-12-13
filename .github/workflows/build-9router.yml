@@ -19,9 +19,9 @@ on:
 env:
   IMAGE_NAME: antiantiops/9router
   # Updated by 9router Release Watch from verified decolua/9router source pins.
-  DEFAULT_ROUTER_VERSION: "0.6.1"
-  DEFAULT_ROUTER_TAG: "v0.6.1"
-  DEFAULT_ROUTER_COMMIT: "2fb8f56fc8c3ea1a6c583e13a6dd46f8788563ce"
+  DEFAULT_ROUTER_VERSION: "0.6.2"
+  DEFAULT_ROUTER_TAG: "v0.6.2"
+  DEFAULT_ROUTER_COMMIT: "467e8ed720641e9fb1fbb22545c56036c10078be"
 
 jobs:
   build-and-push:
