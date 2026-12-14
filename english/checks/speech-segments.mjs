@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import vm from 'node:vm';
-import {validSegments,lessonSpeech} from '../src/lib/speech-segments.mjs';
+import {validSegments,lessonSpeech,speechTokens,segmentsFromIndexes} from '../src/lib/speech-segments.mjs';
 const text='Chủ ngữ he/she/it đi với is.';
 const segments=[{text:'Chủ ngữ ',lang:'vi-VN'},{text:'he/she/it',lang:'en-US'},{text:' đi với ',lang:'vi-VN'},{text:'is.',lang:'en-US'}];
 assert(validSegments(text,segments));
@@ -12,6 +12,22 @@ assert(!validSegments(text,[{text:text.trim().replace(' ','  '),lang:'vi-VN'}]))
 assert.equal(lessonSpeech({explanation:text,speech:[{text,segments}]}).length,1);
 assert.equal(lessonSpeech({explanation:'other',speech:[{text,segments}]}).length,0);
 assert.equal(lessonSpeech({explanation:text,speech:[{text,segments:[{text:'rewritten',lang:'vi-VN'}]}]}).length,0);
+const excerpt='Điểm khác biệt cốt lõi là "other" luôn cần danh từ hoặc đại từ theo sau (như "other shoes"), còn "others" đứng một mình và không có danh từ theo sau. Hai lỗi người học hay mắc là: (1) thêm danh từ sau "others" như "others shoes" — phải sửa thành "other shoes" hoặc bỏ danh từ để dùng "others"; (2) dùng "other" đứng một mình cho số nhiều như "I want other" — phải sửa thành "I want others".';
+const tokens=speechTokens(excerpt);
+const runs=[];let quoted=false;
+for(const [end,token] of tokens.entries()){
+ const lang=quoted?'en-US':'vi-VN';
+ if(runs.at(-1)?.lang===lang)runs.at(-1).end=end;else runs.push({end,lang});
+ if((token.match(/"/g)?.length??0)%2)quoted=!quoted;
+}
+const mixed=segmentsFromIndexes(excerpt,tokens,runs);
+assert.equal(excerpt.length,390);
+assert.equal(mixed.map(s=>s.text).join(''),excerpt);
+assert(mixed.some(s=>s.lang==='en-US'&&s.text.includes('other shoes')));
+assert(mixed.some(s=>s.lang==='vi-VN'&&s.text.includes('Điểm khác biệt')));
+assert.equal(speechTokens('tiếng').length,1);
+for(const invalid of [[{end:1,lang:'en-US'}],[{end:tokens.length,lang:'en-US'}],[{end:0,lang:'en-US'},{end:0,lang:'vi-VN'}],[{end:tokens.length-1,lang:'fr-FR'}],[{end:0.5,lang:'en-US'}]])assert.equal(segmentsFromIndexes(excerpt,tokens,invalid),null);
+assert(!validSegments(excerpt,[{text:excerpt+' ',lang:'vi-VN'}]));
 const source=readFileSync(new URL('../src/app/SpeakBtn.js',import.meta.url),'utf8');
 const start=source.indexOf('function splitSpeechChunks('),end=source.indexOf('\n if(run!==tts.run)return;\n const trimmedWord=',start);
 assert(start>=0&&end>start,'speaker source branch found');
