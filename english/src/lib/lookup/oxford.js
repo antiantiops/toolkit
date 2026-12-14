@@ -52,9 +52,9 @@ export function parseOxfordHtml(html, sourceUrl) {
   if (!html || typeof html !== 'string') return null;
   const root = parse(html);
 
-  // Main entry first .phonetics only
-  const entry = root.querySelector('#entryContent .entry') || root.querySelector('.entry') || root;
-  const phonetics = entry.querySelector('.phonetics');
+  const entry = root.querySelector('#entryContent .entry') || root.querySelector('.entry');
+  const definition = entry?.querySelector('.sense > .sensetop > .def, .sense > .def')?.text.replace(/\s+/g, ' ').trim();
+  const phonetics = (entry || root).querySelector('.phonetics');
   if (!phonetics) return null;
 
   const br = extractRegionPhonetics(phonetics.querySelector('.phons_br'));
@@ -71,6 +71,7 @@ export function parseOxfordHtml(html, sourceUrl) {
     audioUs: nam.audio,
     source: 'Oxford',
     sourceUrl,
+    ...(definition ? { definition } : {}),
   };
 }
 

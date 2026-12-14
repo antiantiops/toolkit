@@ -640,12 +640,12 @@ export default function Home() {
       const k = target.toLowerCase();
       if (!/^[A-Za-z][A-Za-z'-]{0,63}$/.test(target)) return;
       if (!pronunciationCache.current.has(k)) {
-        fetch('/api/pronunciation?word=' + encodeURIComponent(target))
+        fetch('/api/pronunciation?word=' + encodeURIComponent(target) + '&definition=1')
           .then(parseApiResponse).then(data => {
             if (!data.pronunciation) return;
             if (pronunciationCache.current.size >= 500) pronunciationCache.current.delete(pronunciationCache.current.keys().next().value);
             pronunciationCache.current.set(k, data.pronunciation);
-            if (requestId === lookupRequest.current) setLookup(current => current ? { ...current, pronunciation: data.pronunciation } : current);
+            if (requestId === lookupRequest.current) setLookup(current => current && (current.word || "").trim().toLowerCase() === k ? { ...current, pronunciation: data.pronunciation } : current);
           }).catch(() => {});
       }
       fetch('/api/word-class?word=' + encodeURIComponent(target)).then(parseApiResponse).then(data => {
@@ -1801,6 +1801,7 @@ export default function Home() {
               {lookup.easyReading && <div className="mt-4 rounded-xl border border-sky-900 bg-sky-950/50 p-3 text-sm leading-relaxed text-sky-100"><span className="font-semibold text-sky-300">Dễ đọc: </span>{lookup.easyReading}</div>}
               <div data-testid="lookup-meaning" className="mt-4 whitespace-pre-line text-lg font-medium text-white">{lookup.meaning}</div>
               {lookup.detailLoading && <div data-testid="lookup-detail-loading" className="mt-2 flex items-center gap-2 text-xs text-slate-400"><span className="inline-block h-3 w-3 animate-spin rounded-full border-2 border-slate-600 border-t-sky-300" />Đang bổ sung giải thích, ví dụ…</div>}
+              {lookup.pronunciation?.source === 'Oxford' && typeof lookup.pronunciation.definition === 'string' && lookup.pronunciation.definition.trim() && <div data-testid="lookup-oxford-definition" className="mt-3 text-sm leading-relaxed text-slate-200"><span lang="vi" className="font-semibold text-sky-300">Định nghĩa tiếng Anh (Oxford): </span><span lang="en">{lookup.pronunciation.definition}</span></div>}
               {lookup.usage && <div className="mt-3 text-sm leading-relaxed text-slate-200"><span className="font-semibold text-sky-300">Cách dùng: </span>{lookup.usage}</div>}
               {lookup.synonyms && !lookup.contrastTip && <div className="mt-3 text-sm leading-relaxed text-slate-200"><span className="font-semibold text-sky-300">Đồng nghĩa: </span><AiTag /> {renderAnnotatedWords(lookup.synonyms)}</div>}
               {lookup.antonyms && !lookup.contrastTip && <div className="mt-3 text-sm leading-relaxed text-slate-200"><span className="font-semibold text-sky-300">Trái nghĩa: </span><AiTag /> {renderAnnotatedWords(lookup.antonyms)}</div>}
