@@ -1,4 +1,5 @@
 import { speechText } from "../../../lib/listening/speech-text.mjs";
+import { edgeSpeech, EdgeSpeechRecoveryError } from "../../../lib/edge-speech.mjs";
 import fs from 'node:fs';
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
@@ -24,16 +25,17 @@ export async function POST(request) {
       if(cacheOnly)return NextResponse.json({error:'Audio đã lưu không còn. Bấm tạo audio để tạo lại.'},{status:404});
       // ponytail: local persistent cache; use shared storage when running multiple hosts.
       for(const name of fs.readdirSync(dir))if(/^[a-f0-9]{64}\.(mp3|wav)$/.test(name)){try{const old=path.join(dir,name);if(Date.now()-fs.statSync(old).mtimeMs>=604800000)fs.unlinkSync(old);}catch{}}
-      const call=(payload,timeout=20000)=>fetch(`${base}/v1/audio/speech`,{method:'POST',headers,signal:AbortSignal.timeout(timeout),body:JSON.stringify(payload)});
+      const call=(payload,signal=AbortSignal.timeout(20000))=>fetch(`${base}/v1/audio/speech`,{method:'POST',headers,signal,body:JSON.stringify(payload)});
       let res;
+      const edgeCall=(input,edgeVoice,signal)=>call({model:`edge-tts/${edgeVoice}`,input,response_format:'mp3'},AbortSignal.any([signal,AbortSignal.timeout(20000)]));
       // ponytail: Edge transiently fails. Gemini fallback is only after bounded transient retries; validation/auth errors do not change provider.
       for(let attempt=0;attempt<3;attempt++){
-        try { res=await call({model:`edge-tts/${voice}`,input:speechText(paragraph),response_format:'mp3'}); }
-        catch(e){if(attempt===2)break;await new Promise(resolve=>setTimeout(resolve,1500*2**attempt));continue;}
+        try { res=await edgeSpeech({text:paragraph,voice,call:edgeCall}); }
+        catch(e){if(e instanceof EdgeSpeechRecoveryError)throw e;if(attempt===2)break;await new Promise(resolve=>setTimeout(resolve,1500*2**attempt));continue;}
         if(![502,503,504].includes(res.status)||attempt===2)break;
         await res.body?.cancel();await new Promise(resolve=>setTimeout(resolve,1500*2**attempt));
       }
-      if(!res?.ok&&[502,503,504].includes(res?.status||502))res=await call({model:'gemini/gemini-3.1-flash-tts-preview',voice:'Zephyr',input:speechText(paragraph),response_format:'wav'},25000);
+      if(!res?.ok&&[502,503,504].includes(res?.status||502))res=await call({model:'gemini/gemini-3.1-flash-tts-preview',voice:'Zephyr',input:speechText(paragraph),response_format:'wav'},AbortSignal.timeout(25000));
       if (!res?.ok) throw new Error(`Tạo audio lỗi (${res?.status||'kết nối'})`);
       const mime=res.headers.get('content-type')?.split(';')[0]||'';
       if(!['audio/mpeg','audio/mp3','audio/wav','audio/x-wav'].includes(mime))throw new Error('TTS không trả audio hợp lệ');

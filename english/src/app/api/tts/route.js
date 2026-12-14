@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
+import { edgeSpeech, EdgeSpeechRecoveryError } from "../../../lib/edge-speech.mjs";
 
 const URL_ = process.env.NINEROUTER_URL || "http://192.168.101.36:20128";
 const KEY = process.env.NINEROUTER_KEY || "";
@@ -28,17 +29,16 @@ export async function POST(request) {
     }
     const headers = { "Content-Type": "application/json" };
     if (KEY) headers.Authorization = `Bearer ${KEY}`;
-    const res = await fetch(`${URL_}/v1/audio/speech`, {
-      method: "POST",
-      headers,
-      signal: AbortSignal.timeout(90000),
-      body: JSON.stringify({ model: `edge-tts/${voice}`, input: text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"), response_format: "mp3" }),
-    });
+    const res = await edgeSpeech({ text, voice, call: (input, edgeVoice, signal) => fetch(`${URL_}/v1/audio/speech`, { method: "POST", headers, signal, body: JSON.stringify({ model: `edge-tts/${edgeVoice}`, input, response_format: "mp3" }) }) });
     if (!res.ok) { log("upstream-error", { status: res.status, voice }); return NextResponse.json({ error: `Dịch vụ giọng đọc trả HTTP ${res.status}`, requestId }, { status: 502 }); }
     const audio = await res.arrayBuffer();
     log("complete", { voice, bytes: audio.byteLength });
     return new Response(audio, { headers: { "Content-Type": "audio/mpeg", "Cache-Control": "public, max-age=86400" } });
   } catch (e) {
+    if (e instanceof EdgeSpeechRecoveryError) {
+      log("chunk-recovery-failed");
+      return NextResponse.json({ error: e.message, requestId }, { status: 502 });
+    }
     log("failed", { name: e.name });
     return NextResponse.json({ error: "Kết nối dịch vụ giọng đọc lỗi. Bấm loa để thử lại.", requestId }, { status: 502 });
   }

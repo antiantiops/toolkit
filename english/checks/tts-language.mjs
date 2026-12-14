@@ -23,7 +23,8 @@ globalThis.fetch = async (url, options) => {
 // 2. Execute route logic under test
 // Next.js ESM subpath export resolution workaround under standalone node test runner
 const routeCode = fs.readFileSync("src/app/api/tts/route.js", "utf8")
-  .replace(/from "next\/server"/g, 'from "next/server.js"');
+  .replace(/from "next\/server"/g, 'from "next/server.js"')
+  .replace('from "../../../lib/edge-speech.mjs"', 'from "../src/lib/edge-speech.mjs"');
 
 const testRouteFile = "checks/tmp-tts-route.mjs";
 fs.writeFileSync(testRouteFile, routeCode);
