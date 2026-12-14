@@ -26,4 +26,7 @@
 .quest-aura-labels li.is-current span{background:rgba(2,6,23,.58);box-shadow:inset 0 0 0 1px rgba(94,234,212,.85),0 0 10px rgba(2,6,23,.7)}
 .quest-aura.lv-3 .quest-aura-labels li{color:#fffef5;text-shadow:0 1px 3px #020617,0 0 8px #020617,0 0 12px rgba(2,6,23,.95)}
 .quest-aura.lv-3 .quest-aura-labels li.is-current span{background:rgba(2,6,23,.72);box-shadow:inset 0 0 0 1px rgba(254,240,138,.95),0 0 12px rgba(2,6,23,.85)}
+.quest-start{text-align:center}
+.quest-start sakuga-button{--sk-card:#5eead4;--sk-ink:#042f2e;--sk-soft:#0f766e;--sk-acc:#064e3b;--sk-btn-sh:6px 7px 0 var(--sk-soft);--sk-btn-line:var(--sk-ink)}
+.quest-start sakuga-button::part(button):focus-visible{outline-color:#5eead4}
 @media (max-width:640px){.quest-aura{margin-bottom:16px}.quest-aura-viewport{height:142px}.quest-aura-host aura-meter{margin-top:-64px}.quest-aura-labels.is-overlay{top:106.5px}.quest-aura-labels li{padding:0 3px;font-size:11px}.quest-aura-labels li span{padding:2px 4px}}
