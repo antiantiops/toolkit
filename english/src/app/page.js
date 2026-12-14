@@ -1193,14 +1193,6 @@ export default function Home() {
           </div>
         )}
 
-        {words.length > 0 && !words.some(w => w.pending) && !practice && (
-          <div className="mb-5 rounded-2xl border border-amber-600/40 bg-amber-950/30 p-4 text-center">
-            <div className="text-base font-semibold text-amber-200">Sẵn sàng luyện các từ vừa học?</div>
-            <p className="mt-1 text-sm text-amber-100/70">2 dạng: chọn từ lạc nhóm và điền từ.</p>
-            <button onClick={() => { resetPractice(); setTestType("match"); setPractice(true); if (!groupQuestions.length) createGroupTest(); }} className="mt-3 w-full sm:w-auto rounded-xl bg-amber-500 px-6 py-3 font-semibold text-slate-950 hover:bg-amber-400">{ptext("✍️ Practice test")}</button>
-          </div>
-        )}
-
         {practice && (
           <section className="mb-7 rounded-2xl border border-slate-700 bg-slate-900 p-4 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-700 pb-4">
@@ -1236,8 +1228,6 @@ export default function Home() {
             </div>}
           </section>
         )}
-
-        {!loading && !practice && words.length >= 4 && words.every(w => !w.pending) && <div key="vocab-business-test" data-testid="vocab-business-test"><BusinessPractice key={JSON.stringify(words.map(w=>w.word))} mode="vocab" words={words} /></div>}
 
         {/* Word cards */}
         {!practice && words.length > 0 && (
