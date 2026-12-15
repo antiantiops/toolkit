@@ -32,7 +32,7 @@ export function normalizeLesson(mode, value) {
   return null;
 }
 export function completeSources(sources) { return !!sources?.vocab?.length && !!(sources?.grammar?.rules?.length || sources?.grammar?.mistakes?.length); }
-export function fallbackKey(sourceDate, sources) { return `${sourceDate}:saved:${createHash(JSON.stringify(sources))}`; }
+export function fallbackKey(sourceDate, sources) { return `english-v1:${sourceDate}:saved:${createHash(JSON.stringify(sources))}`; }
 function createHash(value) { return createHashImpl('sha256').update(value).digest('hex'); }
 
 export function captureLesson(owner, mode, value, now = new Date()) {
@@ -111,20 +111,33 @@ export function pruneDailyAttempts(day) {
 }
 export function publicDailyAttempt(attempt) {
   if (!attempt) return null;
-  return { day: attempt.day, quiz: attempt.quiz.map(q => ({ type: q.type, prompt: q.prompt, ...(q.choices ? { choices: q.choices } : { chunks: q.chunks }), ...(attempt.result ? { answer: q.answer, explanation: q.explanation } : {}) })), result: attempt.result };
+  const labels = { 'Từ vựng': 'Vocabulary', 'Đọc hiểu': 'Reading Comprehension', 'Ngữ pháp': 'Grammar' };
+  return { day: attempt.day, quiz: attempt.quiz.map(q => ({ type: labels[q.type] || q.type, prompt: q.prompt, ...(q.choices ? { choices: q.choices } : { chunks: q.chunks }), ...(attempt.result ? { answer: q.answer, explanation: q.explanation } : {}) })), result: attempt.result };
 }
 export function validateQuiz(input) {
   if (!Array.isArray(input) || input.length !== 10) throw new Error('invalid quiz');
   const sequence = ['Từ vựng','Từ vựng','Từ vựng','Từ vựng','Đọc hiểu','Đọc hiểu','Đọc hiểu','Ngữ pháp','Ngữ pháp','Ngữ pháp'];
+  const englishSequence = ['Vocabulary','Vocabulary','Vocabulary','Vocabulary','Reading Comprehension','Reading Comprehension','Reading Comprehension','Grammar','Grammar','Grammar'];
   const validText = (x, limit) => typeof x === 'string' && x.length <= limit && !!x.trim();
   const distinct = values => new Set(values.map(v => v.trim().toLowerCase())).size === values.length;
   return input.map((q, i) => {
-    if (!q || q.type !== sequence[i] || !validText(q.prompt, 1800) || !validText(q.explanation, 800)) throw new Error('invalid quiz');
+    if (!q || (q.type !== sequence[i] && q.type !== englishSequence[i]) || !validText(q.prompt, 1800) || !validText(q.explanation, 800)) throw new Error('invalid quiz');
     if (Array.isArray(q.choices)) {
       if (q.choices.length !== 4 || q.choices.some(x => !validText(x, 350)) || !distinct(q.choices) || !Number.isInteger(q.answer) || q.answer < 0 || q.answer > 3) throw new Error('invalid quiz');
       return { type: q.type, prompt: q.prompt, choices: q.choices, answer: q.answer, explanation: q.explanation };
     }
-    if (q.type !== 'Ngữ pháp' || !Array.isArray(q.chunks) || q.chunks.length < 2 || q.chunks.length > 8 || q.chunks.some(x => !validText(x, 160)) || !distinct(q.chunks) || !Array.isArray(q.answer) || q.answer.length !== q.chunks.length || new Set(q.answer).size !== q.chunks.length || q.answer.some(x => !Number.isInteger(x) || x < 0 || x >= q.chunks.length)) throw new Error('invalid quiz');
+    if (!['Ngữ pháp', 'Grammar'].includes(q.type) || !Array.isArray(q.chunks) || q.chunks.length < 2 || q.chunks.length > 8 || q.chunks.some(x => !validText(x, 160)) || !distinct(q.chunks) || !Array.isArray(q.answer) || q.answer.length !== q.chunks.length || new Set(q.answer).size !== q.chunks.length || q.answer.some(x => !Number.isInteger(x) || x < 0 || x >= q.chunks.length)) throw new Error('invalid quiz');
     return { type: q.type, prompt: q.prompt, chunks: q.chunks, answer: q.answer, explanation: q.explanation };
   });
+}
+
+export function validateEnglishQuiz(input) {
+  const quiz = validateQuiz(input);
+  // Vietnamese-specific letters and tone marks catch common mixed-language output; this is not full language detection.
+  const vietnamese = /[\u00C0-\u00FF\u0102-\u0103\u0110-\u0111\u0128-\u0129\u0168-\u0169\u01A0-\u01A1\u01AF-\u01B0\u1EA0-\u1EF9]/u;
+  const englishTypes = ['Vocabulary', 'Reading Comprehension', 'Grammar'];
+  for (const q of quiz) {
+    if (!englishTypes.includes(q.type) || [q.prompt, q.explanation, ...(q.choices || q.chunks)].some(value => vietnamese.test(value.normalize('NFC')))) throw new Error('invalid English quiz');
+  }
+  return quiz;
 }
