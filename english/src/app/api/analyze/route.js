@@ -54,14 +54,17 @@ export async function POST(request) {
         return response({ error: 'Invalid or differing targetLang for retry' }, 400);
       }
     }
-    if (job.status !== 'running' && job.status !== 'completed') schedule(job);
+    if (job.status !== 'running' && job.status !== 'completed') {
+      if ([...jobs.values()].some(j => j.owner === owner && j.id !== job.id && j.status === 'running')) return response({ error: 'YOUR account already has another analysis running. Retry when it finishes.' }, 429);
+      schedule(job);
+    }
   } else {
     const targetLang = normalizeTargetLang(body.targetLang);
     if (!targetLang) return response({ error: 'Invalid targetLang' }, 400);
     if (typeof body.imageId !== 'string' || !/^[a-f0-9-]{36}\.[a-z0-9]{1,10}$/.test(body.imageId)) return response({ error: 'Invalid imageId' }, 400);
     job = [...jobs.values()].find(j => j.owner === owner && j.imageId === body.imageId && (j.targetLang || DEFAULT_LANGUAGE) === targetLang);
     if (!job) {
-      if ([...jobs.values()].some(j => j.status === 'running')) return response({ error: 'AI đang xử lý bài khác. Thử lại khi bài đó hoàn tất.' }, 429);
+      if ([...jobs.values()].some(j => j.owner === owner && j.status === 'running')) return response({ error: 'YOUR account already has another analysis running. Retry when it finishes.' }, 429);
       if (!getUploadedFile(body.imageId)) return response({ error: 'Ảnh không tồn tại hoặc hết hạn' }, 400);
       job = { id: randomUUID(), owner, imageId: body.imageId, targetLang, status: 'running', stage: 'extract', createdAt: Date.now(), entries: [], words: [], batches: [] };
       jobs.set(job.id, job);
