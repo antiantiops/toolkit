@@ -24,11 +24,21 @@ env:
   DEFAULT_ROUTER_COMMIT: "44e0aa4ffabc1ea8665b12a5de2a5bfb127a9cfd"
 
 jobs:
-  build-and-push:
-    runs-on: ubuntu-latest
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            platform: linux/amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     permissions:
       contents: read
-
     steps:
       - name: Checkout toolkit repository
         uses: actions/checkout@v4
@@ -38,14 +48,17 @@ jobs:
         shell: bash
         env:
           VERSION: ${{ inputs.router_version || env.DEFAULT_ROUTER_VERSION }}
+          DEFAULT_VERSION: ${{ env.DEFAULT_ROUTER_VERSION }}
+          DEFAULT_TAG: ${{ env.DEFAULT_ROUTER_TAG }}
+          DEFAULT_COMMIT: ${{ env.DEFAULT_ROUTER_COMMIT }}
         run: |
-          if [[ "$VERSION" != "${{ env.DEFAULT_ROUTER_VERSION }}" ]]; then
+          if [[ "$VERSION" != "$DEFAULT_VERSION" ]]; then
             echo "Manual versions are not supported until a matching tag/SHA is supplied." >&2
             exit 1
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=${{ env.DEFAULT_ROUTER_TAG }}" >> "$GITHUB_OUTPUT"
-          echo "commit=${{ env.DEFAULT_ROUTER_COMMIT }}" >> "$GITHUB_OUTPUT"
+          echo "tag=$DEFAULT_TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$DEFAULT_COMMIT" >> "$GITHUB_OUTPUT"
 
       - name: Checkout upstream source at pinned commit
         uses: actions/checkout@v4
@@ -58,18 +71,17 @@ jobs:
       - name: Verify upstream commit and package versions
         working-directory: upstream
         shell: bash
+        env:
+          EXPECTED_COMMIT: ${{ steps.router.outputs.commit }}
+          EXPECTED_VERSION: ${{ steps.router.outputs.version }}
+          ROUTER_TAG: ${{ steps.router.outputs.tag }}
         run: |
-          test "$(git rev-parse HEAD)" = '${{ steps.router.outputs.commit }}'
-          test "$(node -p "require('./cli/package.json').version")" = '${{ steps.router.outputs.version }}'
-          test "$(node -p "require('./package.json').version")" = '${{ steps.router.outputs.version }}'
-          echo "Building decolua/9router ${{ steps.router.outputs.tag }} at $(git rev-parse HEAD)"
-
-      - name: Set up QEMU
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
-        uses: docker/setup-qemu-action@v3
+          test "$(git rev-parse HEAD)" = "$EXPECTED_COMMIT"
+          test "$(node -p "require('./cli/package.json').version")" = "$EXPECTED_VERSION"
+          test "$(node -p "require('./package.json').version")" = "$EXPECTED_VERSION"
+          echo "Building decolua/9router $ROUTER_TAG at $(git rev-parse HEAD)"
 
       - name: Set up Docker Buildx
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
         uses: docker/setup-buildx-action@v3
 
       - name: Log in to Docker Hub
@@ -94,15 +106,85 @@ jobs:
             org.opencontainers.image.revision=${{ steps.router.outputs.commit }}
             org.opencontainers.image.version=${{ steps.router.outputs.tag }}
 
-      - name: Build and push upstream image
-        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
+      - name: Build and push platform image by digest
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: ./upstream
           file: ./upstream/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          platforms: ${{ matrix.platform }}
+          push: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') }}
+          outputs: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE_NAME) || '' }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=9router
-          cache-to: type=gha,mode=max,scope=9router
+          cache-from: type=gha,scope=9router-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=9router-${{ matrix.arch }}
+
+      - name: Save platform digest
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p "$RUNNER_TEMP/digests"
+          printf '%s\n' "$DIGEST" > "$RUNNER_TEMP/digests/${{ matrix.arch }}"
+
+      - name: Upload platform digest
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
+        uses: actions/upload-artifact@v4
+        with:
+          name: 9router-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish-manifest:
+    needs: build
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Download platform digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: 9router-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - name: Validate exactly one digest per architecture
+        id: digests
+        shell: bash
+        env:
+          DIGEST_DIR: ${{ runner.temp }}/digests
+        run: |
+          shopt -s nullglob
+          files=("$DIGEST_DIR"/*)
+          ((${#files[@]} == 2))
+          for arch in amd64 arm64; do
+            digest=$(cat "$DIGEST_DIR/$arch")
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '%s=%s\n' "$arch" "$digest" >> "$GITHUB_OUTPUT"
+          done
+          [[ "$(cat "$DIGEST_DIR/amd64")" != "$(cat "$DIGEST_DIR/arm64")" ]]
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_HUB_USERNAME }}
+          password: ${{ secrets.DOCKER_HUB_ACCESS_TOKEN }}
+
+      - name: Create and publish combined manifest tags
+        env:
+          AMD64_DIGEST: ${{ steps.digests.outputs.amd64 }}
+          ARM64_DIGEST: ${{ steps.digests.outputs.arm64 }}
+          VERSION: ${{ env.DEFAULT_ROUTER_VERSION }}
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          docker buildx imagetools create \
+            --tag "${IMAGE_NAME}:${VERSION}-${SHORT_SHA:0:7}" \
+            --tag "${IMAGE_NAME}:${VERSION}" \
+            --tag "${IMAGE_NAME}:latest" \
+            "${IMAGE_NAME}@${AMD64_DIGEST}" \
+            "${IMAGE_NAME}@${ARM64_DIGEST}"
