@@ -90,26 +90,45 @@ export default function LessonChat({ context }) {
   };
   const end = useRef(null);
   const sending = useRef(false);
+  const pendingView = useRef(null);
   useEffect(() => { if (open) end.current?.scrollIntoView({ block: "nearest" }); }, [messages, busy, open]);
   const send = async (e, question) => {
     e.preventDefault();
     if(pendingChat(targetLang)){await resumeChat();return;}
     const draft = input;
-    const text = question || draft.trim() || (photo ? t('Hãy mô tả ảnh này.') : '');
+    const sendPhoto = question ? null : photo;
+    const text = question || draft.trim() || (sendPhoto ? t('Hãy mô tả ảnh này.') : '');
     if (!text || sending.current) return;
     historyEdited.current=true;
     sending.current = true;
     setBusy(true); setError("");
-    const next = [...messages, { role: "user", content: text }];
-    setMessages(next); setInput("");
+    const next = [...messages, { role: "user", content: text, ...(sendPhoto ? {image: sendPhoto.data} : {}) }]; setMessages(next); setInput("");
+    if (sendPhoto) setPhoto(null);
     try {
-      const payload={messages:next.slice(-11),context,targetLang,...(!question && photo ? {image:photo.data} : {}),requestId:crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(18)),n=>n.toString(16).padStart(2,'0')).join('')};
+      const payload={messages:next.slice(-11).map(({role,content})=>({role,content})),context,targetLang,...(sendPhoto ? {image:sendPhoto.data} : {}),requestId:crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(18)),n=>n.toString(16).padStart(2,'0')).join('')};
+      pendingView.current = { id: payload.requestId, messages: next, photo: sendPhoto };
       const data=await requestChat(payload,setChatStatus);
-      setMessages([...next, { role: "assistant", content: data.answer }]);setSavedWords([]);setWordJob(data.wordJob||null);if(!question)setPhoto(current => current === photo ? null : current);
-    } catch (e) { setMessages(messages); setInput(draft); setError(e.message); }
+      pendingView.current = null;
+      setMessages([...next, { role: "assistant", content: data.answer }]);setSavedWords([]);setWordJob(data.wordJob||null);
+    } catch (e) { setMessages(messages); setInput(draft); if(sendPhoto)setPhoto(current=>current||sendPhoto); setError(e.message); }
     finally { setBusy(false); sending.current = false; }
   };
-  const resumeChat=async()=>{const payload=pendingChat(targetLang);if(!payload||sending.current)return;sending.current=true;setBusy(true);setError('');setMessages(payload.messages);try{const data=await requestChat(payload.targetLang?payload:{...payload,targetLang},setChatStatus);setMessages([...payload.messages,{role:'assistant',content:data.answer}]);setInput('');setWordJob(data.wordJob||null);}catch(e){setError(e.message);}finally{sending.current=false;setBusy(false);}};
+  const resumeChat=async()=>{
+    const payload=pendingChat(targetLang);
+    if(!payload||sending.current)return;
+    const view=pendingView.current?.id===payload.requestId ? pendingView.current : null;
+    const resumed=view?.messages || payload.messages;
+    sending.current=true;setBusy(true);setError('');setMessages(resumed);
+    if(view?.photo)setPhoto(current=>current===view.photo?null:current);
+    try{
+      const data=await requestChat(payload.targetLang?payload:{...payload,targetLang},setChatStatus);
+      pendingView.current=null;
+      setMessages([...resumed,{role:'assistant',content:data.answer}]);setInput('');setWordJob(data.wordJob||null);
+    }catch(e){
+      if(view){setMessages(messages);if(view.photo)setPhoto(current=>current||view.photo);}
+      setError(e.message);
+    }finally{sending.current=false;setBusy(false);}
+  };
   useEffect(()=>{if(pendingChat(targetLang)){historyEdited.current=true;resumeChat();return;}const controller=new AbortController();fetch('/api/chat?history=1&targetLang='+encodeURIComponent(targetLang),{signal:controller.signal,cache:'no-store'}).then(async r=>{if(!r.ok)throw Error(t('Không tải được lịch sử chat. Tải lại để thử.'));return r.json();}).then(d=>{if(!historyEdited.current)setMessages(d.messages||[]);}).catch(e=>{if(e.name!=='AbortError'&&!historyEdited.current)setError(e.message);});return()=>controller.abort();},[targetLang]);
   return <>
     {<button ref={bubble} aria-expanded={open} aria-controls="lesson-chat-panel" tabIndex={open ? -1 : 0} id="lesson-chat-toggle" aria-label={t('Mở chat với AI; kéo để di chuyển')} title={t('Chat AI · kéo để di chuyển')}
@@ -147,12 +166,14 @@ export default function LessonChat({ context }) {
       </header>
       <div role="log" aria-live="polite" className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 text-sm">
         {!messages.length && <p className="text-slate-400">{t('Hỏi thêm về bài hiện tại. Chat chỉ gửi ảnh bạn đính kèm, không gửi ảnh chụp toàn màn hình.')}</p>}
-        {messages.map((m, i) => <div key={i} className={m.role === "user" ? "chat-message-in ml-6 whitespace-pre-wrap break-words rounded-xl bg-blue-900/60 p-3 text-white" : "chat-message-in mr-3 whitespace-pre-wrap break-words rounded-xl bg-slate-800 p-3 leading-relaxed text-slate-100"}><div className="mb-1 text-xs font-semibold text-sky-300">{m.role === "user" ? t("Bạn") : t("AI")}</div>{m.role === "assistant" ? <ChatAnswer text={m.content} t={t} /> : m.content}</div>)}
+        {messages.map((m, i) => <div key={i} className={m.role === "user" ? "chat-message-in ml-6 whitespace-pre-wrap break-words rounded-xl bg-blue-900/60 p-3 text-white" : "chat-message-in mr-3 whitespace-pre-wrap break-words rounded-xl bg-slate-800 p-3 leading-relaxed text-slate-100"}><div className="mb-1 text-xs font-semibold text-sky-300">{m.role === "user" ? t("Bạn") : t("AI")}</div>{m.role === "user" && m.image && <img src={m.image} alt={t('Ảnh đính kèm')} className="mb-2 max-h-64 max-w-full rounded-lg object-contain" />}{m.role === "assistant" ? <ChatAnswer text={m.content} t={t} /> : m.content}</div>)}
         {busy && <div role="status" className="flex items-center gap-2 text-sky-300"><span className="chat-typing flex gap-1" aria-hidden="true"><i /><i /><i /></span><span>{chatStatus}</span></div>}
         {!!savedWords.length&&<div role="status" className="rounded-lg bg-teal-950 p-2 text-xs text-teal-200">{t('Đã lưu')} {savedWords.length} {t('từ/cụm vào My Words:')} {savedWords.map(w=>w.english).join(', ')}. <button onClick={undoWords} className="min-h-11 underline">{t('Hoàn tác')}</button></div>}
         {error && <div role="alert" className="text-red-300">{error}<button type="button" onClick={resumeChat} className="ml-2 min-h-11 underline">{t('Nối lại')}</button><button type="button" onClick={()=>location.reload()} className="ml-2 min-h-11 underline">{t('Tải lại / đăng nhập')}</button></div>}<div ref={end} />
       </div>
-      <form onSubmit={send} className="relative flex shrink-0 items-center gap-1 border-t border-slate-700 p-2">
+      <form onSubmit={send} className="flex shrink-0 flex-col gap-2 border-t border-slate-700 p-2">
+        {photo && <div className="flex w-full min-w-0 items-center gap-2 rounded-lg bg-slate-800 p-2"><img src={photo.data} alt={t('Ảnh đính kèm')} className="h-14 w-14 shrink-0 rounded object-cover"/><span className="min-w-0 flex-1 truncate text-xs text-slate-300">{photo.name}</span><button type="button" aria-label={t('Xóa ảnh đính kèm')} disabled={busy} onClick={() => {photoRead.current++;setPhoto(null);toolsButton.current?.focus();}} className="min-h-11 min-w-11 shrink-0 text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300">×</button></div>}
+        <div className="relative flex min-w-0 items-center gap-1">
         <div ref={tools} className="contents">
           <button ref={toolsButton} type="button" aria-label={t('Công cụ và câu hỏi gợi ý')} aria-expanded={toolsOpen} aria-controls="lesson-chat-tools" onClick={() => setToolsOpen(v => !v)} data-tools-open={toolsOpen} className="chat-tools-hint relative flex h-11 w-6 shrink-0 items-center justify-center rounded-md text-base text-sky-200 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-300"><svg data-chat-tools-icon="vertical-dots" aria-hidden="true" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" className="chat-tools-dots shrink-0"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg><svg aria-hidden="true" data-chat-tools-icon="glowing-bulb" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="chat-tools-bulb absolute text-amber-300"><path d="M9 17h6m-5 3h4M9 14c0-2-3-3-3-6a6 6 0 0 1 12 0c0 3-3 4-3 6v1H9z" fill="currentColor" fillOpacity=".22" /><path d="M12 1V0M3 3 1.5 1.5M21 3l1.5-1.5M3 9H1m20 0h2" /></svg></button>
           {toolsOpen && <div id="lesson-chat-tools" aria-label={t('Công cụ chat')} className="absolute bottom-full left-3 right-3 z-10 mb-2 max-h-[40dvh] overflow-y-auto rounded-xl border border-slate-600 bg-slate-950 p-1 shadow-xl">
@@ -169,9 +190,9 @@ export default function LessonChat({ context }) {
           <input ref={photoInput} type="file" accept="image/jpeg,image/png,image/webp" onChange={choosePhoto} hidden />
           <input ref={cameraInput} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={choosePhoto} hidden />
         </div>
-        {photo && !toolsOpen && <div className="absolute bottom-full left-2 mb-2 flex items-center gap-2 rounded-lg bg-slate-800 p-1"><img src={photo.data} alt={t('Ảnh đính kèm')} className="h-14 w-14 rounded object-cover"/><button type="button" aria-label={t('Xóa ảnh đính kèm')} disabled={busy} onClick={() => {photoRead.current++;setPhoto(null);toolsButton.current?.focus();}} className="min-h-11 min-w-11 text-white">×</button></div>}
         <textarea ref={inputArea} aria-label={t('Câu hỏi cho AI')} value={input} onChange={e => setInput(e.target.value)} maxLength={4000} rows={1} placeholder={t('Hỏi AI…')} className="min-w-0 flex-1 resize-none rounded-lg border border-slate-600 bg-slate-950 px-3 py-3 text-sm text-white" />
         <button disabled={busy || (!input.trim() && !photo)} className="h-11 shrink-0 rounded-lg bg-blue-600 px-3 text-sm font-semibold disabled:opacity-40">{t('Gửi')}</button>
+        </div>
       </form>
     </section>}
   </>;
