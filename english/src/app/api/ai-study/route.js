@@ -1031,7 +1031,7 @@ async function handleInference(request, user) {
         userRequest,
         context,
         mode,
-        timeoutMs: ASYNC_TIMEOUT_MS,
+        timeoutMs: staged?.length ? 600000 : ASYNC_TIMEOUT_MS,
         jobId: job.id,
         onStage: (stage) => {
           job.stage = stage;

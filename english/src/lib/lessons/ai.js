@@ -1,3 +1,6 @@
+import http from 'node:http';
+import https from 'node:https';
+
 const redact = s => {
   let out = String(s || '');
   if (process.env.NINEROUTER_KEY) out = out.replaceAll(process.env.NINEROUTER_KEY, '[redacted]');
@@ -7,17 +10,39 @@ const redact = s => {
     .replace(/(["']?(?:access_?token|refresh_?token|id_?token|api_?key|authorization|x-api-key|token|secret)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&,;}\]]+)/gi, '$1[redacted]');
 };
 
-export async function callJson(content, { requestId, stage, maxTokens = 4096, shape = "array", model = process.env.NINEROUTER_MODEL || 'ag/gemini-3.8-flash-high', fallbackModel, timeoutMs = 120000 } = {}) {
+async function postJson(url, headers, body, timeoutMs) {
+  const parsed = new URL(url);
+  const transport = parsed.protocol === 'https:' ? https : http;
+  const signal = AbortSignal.timeout(timeoutMs);
+  return await new Promise((resolve, reject) => {
+    const req = transport.request(parsed, { method: 'POST', headers, signal }, res => {
+      const chunks = [];
+      res.on('data', chunk => chunks.push(chunk));
+      res.on('error', reject);
+      res.on('aborted', () => reject(new Error('Upstream response aborted')));
+      res.on('end', () => {
+        const status = res.statusCode || 0;
+        resolve({ status, ok: status >= 200 && status < 300, text: async () => Buffer.concat(chunks).toString() });
+      });
+    });
+    req.on('error', err => reject(signal.aborted ? signal.reason : err));
+    req.end(body);
+  });
+}
+
+export async function callJson(content, { requestId, stage, maxTokens = 4096, shape = "array", model = process.env.NINEROUTER_MODEL || 'ag/gemini-3.8-flash-high', fallbackModel, timeoutMs } = {}) {
+  timeoutMs ??= Array.isArray(content) && content.some(part => part?.type === 'image_url') ? 600000 : 120000;
   const started = Date.now();
   const headers = { 'Content-Type': 'application/json' };
   if (process.env.NINEROUTER_KEY) headers.Authorization = 'Bearer ' + process.env.NINEROUTER_KEY;
   const log = (event, details = {}) => console.info('[vocab-ai]', JSON.stringify({ requestId, stage, event, elapsedMs: Date.now() - started, ...details }));
   log('start', { model });
   try {
-    const res = await fetch(`${process.env.NINEROUTER_URL || 'http://192.168.101.36:20128'}/v1/chat/completions`, {
-      method: 'POST', headers, signal: AbortSignal.timeout(timeoutMs),
-      body: JSON.stringify({ model, messages: [{ role: 'user', content }], stream: false, max_tokens: maxTokens, temperature: 0.2 }),
-    });
+    const url = `${process.env.NINEROUTER_URL || 'http://192.168.101.36:20128'}/v1/chat/completions`;
+    const body = JSON.stringify({ model, messages: [{ role: 'user', content }], stream: false, max_tokens: maxTokens, temperature: 0.2 });
+    const res = timeoutMs > 300000
+      ? await postJson(url, headers, body, timeoutMs)
+      : await fetch(url, { method: 'POST', headers, signal: AbortSignal.timeout(timeoutMs), body });
     log('response', { status: res.status });
     const raw = await res.text();
     const trimmed = raw.trim();

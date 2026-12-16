@@ -91,6 +91,12 @@ function ErrorBanner({ message, onDismiss }) {
   );
 }
 
+function waitLabel(ms) {
+  if (!Number.isFinite(ms)) return null;
+  const seconds = Math.floor(ms / 1000);
+  return `Đã chờ ${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')} · Bạn có thể chuyển mục trong lúc chờ.`;
+}
+
 export default function Home() {
   // --- Mode: "vocab" | "grammar" ---
   const { targetLang, setLanguage, t } = useLanguage();
@@ -203,6 +209,8 @@ export default function Home() {
 
   const [gJob, setGJob] = useState(null);
   const [wJob, setWJob] = useState(null);
+  const gSubmitting = useRef(false);
+  const wSubmitting = useRef(false);
   const [gRetry, setGRetry] = useState(null);
   const [wRetry, setWRetry] = useState(null);
   const [vProgress, setVProgress] = useState(null);
@@ -444,15 +452,16 @@ export default function Home() {
         if (statusRes.status === 404) { sessionStorage.removeItem(vKey); setPendingVocab(key => key === vKey ? null : key); }
         data = await parseApiResponse(statusRes);
         if (vocabLocale.current !== targetLang) return;
-        setVProgress({ ...data.progress, stage: data.stage, status: data.status });
+        setVProgress({ ...data.progress, stage: data.stage, status: data.status, elapsedMs: data.elapsedMs });
         if (data.code !== "STALE_LESSON" && data.words?.length) setWords(data.words);
         if (data.status === "failed" || data.status === "partial") {
+          setVProgress(null);
           setVRetryJob(data.code ? null : jobId);
           sessionStorage.removeItem(vKey);
           setPendingVocab(null);
           throw Object.assign(new Error(`${data.error || data.failures?.map(f => `Nhóm ${f.offset / 3 + 1}: ${f.error}`).join("\n")}\nRequest ID: ${data.requestId || jobId}\nStage: ${data.stage || "AI"}`), { code: data.code });
         }
-        if (data.status === "completed") { setVRetryJob(null); sessionStorage.removeItem(vKey); setPendingVocab(null); break; }
+        if (data.status === "completed") { setVProgress(null); setVRetryJob(null); sessionStorage.removeItem(vKey); setPendingVocab(null); break; }
         await new Promise(resolve => setTimeout(resolve, 3000));
       }
       if (vocabLocale.current !== targetLang) return;
@@ -581,8 +590,11 @@ export default function Home() {
     (!wImage2 || Boolean(wUpload2.id));
 
   const analyzeWriting = async () => {
+    if (wSubmitting.current) return;
     const wKey = pendingJobKey("writing");
     if (!canAnalyzeWriting && !wRetry && !sessionStorage.getItem(wKey)) return;
+    wSubmitting.current = true;
+    setWJob(null);
     setWLoading(true);
     setWError(null);
     try {
@@ -596,15 +608,19 @@ export default function Home() {
       if (e.jobId) setWRetry(e.jobId);
       setWError(formatErrorMessage(e));
     } finally {
+      wSubmitting.current = false;
       setWLoading(false);
     }
   };
 
   const analyzeGrammar = async (targetArg = null) => {
+    if (gSubmitting.current) return;
     const idToAnalyze = typeof targetArg === "string" ? targetArg : gImageId;
     const fileToAnalyze = targetArg instanceof File || targetArg instanceof Blob ? targetArg : gImage;
     const gKey = pendingJobKey("grammar");
     if (!idToAnalyze && !fileToAnalyze && !gRetry && !sessionStorage.getItem(gKey)) return;
+    gSubmitting.current = true;
+    setGJob(null);
     setGLoading(true);
     setGError(null);
     try {
@@ -624,6 +640,7 @@ export default function Home() {
       if (e.jobId) setGRetry(e.jobId);
       setGError(formatErrorMessage(e));
     } finally {
+      gSubmitting.current = false;
       setGLoading(false);
     }
   };
@@ -1224,7 +1241,7 @@ export default function Home() {
           </button>
         </div>
 
-        {vProgress && <div className="mb-4 text-sm text-blue-200" role="status">{vProgress.total ? `Đã xử lý ${vProgress.completed}/${vProgress.total} từ` : "Đang đọc từ và ngữ cảnh trong ảnh..."}{vProgress.total > 0 && <progress className="mt-2 w-full" value={vProgress.completed} max={vProgress.total} aria-label="Số từ đã xử lý" />}</div>}
+        {loading && vProgress && <div className="mb-4 text-sm text-blue-200" role="status">{vProgress.total ? `Đã xử lý ${vProgress.completed}/${vProgress.total} từ` : "Đang đọc từ và ngữ cảnh trong ảnh..."}<span className="block">{waitLabel(vProgress.elapsedMs)}</span>{vProgress.total > 0 && <progress className="mt-2 w-full" value={vProgress.completed} max={vProgress.total} aria-label="Số từ đã xử lý" />}</div>}
         {vRetryJob && !loading && <button onClick={() => analyze()} className="mb-4 rounded-lg bg-amber-600 px-4 py-2">{ptext("Thử lại nhóm lỗi")}</button>}
         {/* Error notification */}
         <ErrorBanner message={error} onDismiss={() => setError(null)} />
@@ -1402,8 +1419,8 @@ export default function Home() {
         </div>
 
         {/* Error notification */}
-        {gJob && <p role="status" className="mb-3 text-sm text-blue-200">{gJob.stage === "reconnecting" ? `Mất kết nối tạm thời. Đang tự nối lại, không cần gửi lại ảnh. Mã hỗ trợ: ${gJob.jobId}` : gJob.stage === "extract" ? "Đang đọc ảnh..." : `Đã xử lý ${gJob.progress?.completed || 0}/${gJob.progress?.total || 4} phần`}</p>}
-        <GrammarProgress job={gJob} />
+        {gLoading && gJob && <p role="status" className="mb-3 text-sm text-blue-200">{gJob.stage === "reconnecting" ? `Mất kết nối tạm thời. Đang tự nối lại, không cần gửi lại ảnh. Mã hỗ trợ: ${gJob.jobId}` : <>{gJob.stage === "enrich" && `Đã xử lý ${gJob.progress?.completed || 0}/${gJob.progress?.total || 4} phần · `}{waitLabel(gJob.elapsedMs)}</>}</p>}
+        {(gLoading || gJob?.status === "partial") && <GrammarProgress job={gJob} />}
         {gRetry && !gLoading && <button onClick={() => analyzeGrammar()} className="mb-3 rounded-lg bg-amber-600 px-4 py-2">{ptext("Thử lại phần lỗi")}</button>}
         <ErrorBanner message={gError} onDismiss={() => setGError(null)} />
 
@@ -1790,8 +1807,8 @@ export default function Home() {
         </div>
 
         {/* Error notification */}
-        {wJob && <p role="status" className="mb-3 text-sm text-blue-200">{wJob.stage === "reconnecting" ? `Mất kết nối tạm thời. Đang tự nối lại, không cần gửi lại ảnh. Mã hỗ trợ: ${wJob.jobId}` : wJob.stage === "extract" ? "Đang đọc ảnh..." : `Đã xử lý ${wJob.progress?.completed || 0}/${wJob.progress?.total || 4} phần`}</p>}
-        <WritingProgress job={wJob} />
+        {wLoading && wJob && <p role="status" className="mb-3 text-sm text-blue-200">{wJob.stage === "reconnecting" ? `Mất kết nối tạm thời. Đang tự nối lại, không cần gửi lại ảnh. Mã hỗ trợ: ${wJob.jobId}` : <>{wJob.stage === "enrich" && `Đã xử lý ${wJob.progress?.completed || 0}/${wJob.progress?.total || 4} phần · `}{waitLabel(wJob.elapsedMs)}</>}</p>}
+        {(wLoading || wJob?.status === "partial") && <WritingProgress job={wJob} />}
         {wRetry && !wLoading && <button onClick={() => analyzeWriting()} className="mb-3 rounded-lg bg-amber-600 px-4 py-2">{ptext("Thử lại phần lỗi")}</button>}
         <ErrorBanner message={wError} onDismiss={() => setWError(null)} />
         {writing && <Writing tourStep={writingTourStep} writing={writing} cachedModelDraft={wModelDraft} onModelDraft={setWModelDraft} SpeakBtn={SpeakBtn} CopyBtn={CopyBtn} />}

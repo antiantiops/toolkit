@@ -86,7 +86,7 @@ export async function pollLesson(mode, payload = {}, onProgress = () => {}) {
     if (!jobId) throw new Error('Missing jobId');
     sessionStorage.setItem(key, jobId);
   }
-  const deadline = Date.now() + (mode === "writing" ? 20 : 10) * 60 * 1000;
+  const deadline = Date.now() + (mode === "writing" ? 40 : 20) * 60 * 1000;
   const pollUrl = `/api/${mode}?jobId=${encodeURIComponent(jobId)}&targetLang=${encodeURIComponent(targetLang)}`;
   while (Date.now() < deadline) {
     let res;

@@ -1191,7 +1191,7 @@ export default function AiStudy({ open, onClose }) {
     const controller = new AbortController();
     inferAbortRef.current = controller;
     const isActive = () => !controller.signal.aborted && seq === inferSeqRef.current;
-    const deadline = Date.now() + POLL_MAX_DURATION_MS;
+    const deadline = Date.now() + (imageIds.length ? 12 * 60 * 1000 : POLL_MAX_DURATION_MS);
 
     setLoading(true);
     setJobStage("sending");
