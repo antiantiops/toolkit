@@ -10,10 +10,9 @@ const redact = s => {
     .replace(/(["']?(?:access_?token|refresh_?token|id_?token|api_?key|authorization|x-api-key|token|secret)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&,;}\]]+)/gi, '$1[redacted]');
 };
 
-async function postJson(url, headers, body, timeoutMs) {
+async function postJson(url, headers, body, signal) {
   const parsed = new URL(url);
   const transport = parsed.protocol === 'https:' ? https : http;
-  const signal = AbortSignal.timeout(timeoutMs);
   return await new Promise((resolve, reject) => {
     const req = transport.request(parsed, { method: 'POST', headers, signal }, res => {
       const chunks = [];
@@ -30,7 +29,7 @@ async function postJson(url, headers, body, timeoutMs) {
   });
 }
 
-export async function callJson(content, { requestId, stage, maxTokens = 4096, shape = "array", model = process.env.NINEROUTER_MODEL || 'ag/gemini-3.8-flash-high', fallbackModel, timeoutMs } = {}) {
+export async function callJson(content, { requestId, stage, maxTokens = 4096, shape = "array", model = process.env.NINEROUTER_MODEL || 'ag/gemini-3.8-flash-high', fallbackModel, timeoutMs, signal } = {}) {
   timeoutMs ??= Array.isArray(content) && content.some(part => part?.type === 'image_url') ? 600000 : 120000;
   const started = Date.now();
   const headers = { 'Content-Type': 'application/json' };
@@ -40,9 +39,12 @@ export async function callJson(content, { requestId, stage, maxTokens = 4096, sh
   try {
     const url = `${process.env.NINEROUTER_URL || 'http://192.168.101.36:20128'}/v1/chat/completions`;
     const body = JSON.stringify({ model, messages: [{ role: 'user', content }], stream: false, max_tokens: maxTokens, temperature: 0.2 });
+    const attemptSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+      : AbortSignal.timeout(timeoutMs);
     const res = timeoutMs > 300000
-      ? await postJson(url, headers, body, timeoutMs)
-      : await fetch(url, { method: 'POST', headers, signal: AbortSignal.timeout(timeoutMs), body });
+      ? await postJson(url, headers, body, attemptSignal)
+      : await fetch(url, { method: 'POST', headers, signal: attemptSignal, body });
     log('response', { status: res.status });
     const raw = await res.text();
     const trimmed = raw.trim();
@@ -63,7 +65,7 @@ export async function callJson(content, { requestId, stage, maxTokens = 4096, sh
     }
     if (fallbackModel && model.startsWith('ag/') && data.choices?.[0]?.finish_reason === 'recitation') {
       log('fallback', { model, fallbackModel, reason: 'recitation' });
-      return await callJson(content, { requestId, stage, maxTokens, shape, model: fallbackModel, timeoutMs });
+      return await callJson(content, { requestId, stage, maxTokens, shape, model: fallbackModel, timeoutMs, signal });
     }
     const text = data.choices?.[0]?.message?.content || '';
     const match = (shape === "array" ? text.match(/\[[\s\S]*\]/) : text.match(/\{[\s\S]*\}/));

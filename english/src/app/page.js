@@ -118,6 +118,9 @@ export default function Home() {
   const [words, setWords] = useState([]);
   const [loading, setLoading] = useState(false);
   const vocabBusy = useRef(false);
+  const [activeVocab, setActiveVocab] = useState(null);
+  const [vocabNotice, setVocabNotice] = useState("");
+  const vocabRun = useRef(0);
   const vocabRetryKey = useRef(null);
   const [pendingVocab, setPendingVocab] = useState(null);
   const vocabLocale = useRef(targetLang);
@@ -381,6 +384,7 @@ export default function Home() {
     if (!file || !file.type.startsWith("image/")) return;
     vocabRetryKey.current = null;
     skipVocabRestore.current = true;
+    setVocabNotice("");
     setPreview(URL.createObjectURL(file));
     setImage(file);
     setVImageId(null);
@@ -403,6 +407,8 @@ export default function Home() {
     const fileToAnalyze = targetArg instanceof File || targetArg instanceof Blob ? targetArg : image;
     const vKey = pendingJobKey("vocab");
     if (!missing && !vRetryJob && !idToAnalyze && !fileToAnalyze && !sessionStorage.getItem(vKey)) return;
+    const run = ++vocabRun.current;
+    setVocabNotice("");
     vocabBusy.current = true;
     skipVocabRestore.current = true;
     setLoading(true);
@@ -419,12 +425,14 @@ export default function Home() {
         jobId = started.jobId;
         if (!jobId) throw new Error("Server không trả jobId");
         vocabRetryKey.current = null;
+        if (run !== vocabRun.current) return;
         sessionStorage.setItem(vKey, jobId);
         setPendingVocab(vKey);
       }
       if (vRetryJob && !jobId) {
         const retry = await parseApiResponse(await fetchWithRetry("/api/analyze", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jobId: vRetryJob, retry: true, targetLang }), timeout: 15000 }, 0));
         jobId = retry.jobId;
+        if (run !== vocabRun.current) return;
         sessionStorage.setItem(vKey, jobId);
         setPendingVocab(vKey);
       }
@@ -442,16 +450,26 @@ export default function Home() {
         }, 2));
         jobId = started.jobId;
         if (!jobId) throw new Error("Server không trả jobId");
+        if (run !== vocabRun.current) return;
         sessionStorage.setItem(vKey, jobId);
         setPendingVocab(vKey);
       }
+      setActiveVocab({ jobId, targetLang });
       let data;
       const deadline = Date.now() + 15 * 60 * 1000;
-      while (vocabLocale.current === targetLang && Date.now() < deadline) {
+      while (run === vocabRun.current && vocabLocale.current === targetLang && Date.now() < deadline) {
         const statusRes = await fetchWithRetry(`/api/analyze?jobId=${encodeURIComponent(jobId)}`, { timeout: 15000, cache: "no-store", respectRetryAfter: true }, 2, 1500);
+        if (run !== vocabRun.current) return;
         if (statusRes.status === 404) { sessionStorage.removeItem(vKey); setPendingVocab(key => key === vKey ? null : key); }
         data = await parseApiResponse(statusRes);
-        if (vocabLocale.current !== targetLang) return;
+        if (run !== vocabRun.current || vocabLocale.current !== targetLang) return;
+        if (data.status !== "running") setActiveVocab(null);
+        if (data.status === "cancelled") {
+          sessionStorage.removeItem(vKey);
+          setPendingVocab(null); setVProgress(null); setVRetryJob(null);
+          setVocabNotice("Đã hủy phân tích. Bạn có thể chọn ảnh khác.");
+          return;
+        }
         setVProgress({ ...data.progress, stage: data.stage, status: data.status, elapsedMs: data.elapsedMs });
         if (data.code !== "STALE_LESSON" && data.words?.length) setWords(data.words);
         if (data.status === "failed" || data.status === "partial") {
@@ -464,7 +482,7 @@ export default function Home() {
         if (data.status === "completed") { setVProgress(null); setVRetryJob(null); sessionStorage.removeItem(vKey); setPendingVocab(null); break; }
         await new Promise(resolve => setTimeout(resolve, 3000));
       }
-      if (vocabLocale.current !== targetLang) return;
+      if (run !== vocabRun.current || vocabLocale.current !== targetLang) return;
       if (data?.status !== "completed") throw new Error(`Bấm Kiểm tra lại tiến độ để tiếp tục. Job ID: ${jobId}`);
       setWords(data.words || []);
       if (data.preview) setPreview(data.preview);
@@ -473,27 +491,75 @@ export default function Home() {
       setMatchAnswers({});
       setFillAnswers({});
     } catch (e) {
-      if (vocabLocale.current === targetLang) {
+      if (run === vocabRun.current && vocabLocale.current === targetLang) {
+        if (e.code === "ANALYSIS_BUSY") {
+          setVocabNotice("Tài khoản đang phân tích bài khác. Chờ bài đó xong hoặc hủy rồi thử lại.");
+          try {
+            const active = await findActiveVocab();
+            if (run === vocabRun.current) setActiveVocab(active.jobId ? active : null);
+          } catch { /* Keep the selected file for retry. */ }
+          return;
+        }
         if (e.code === "NOTHING_MISSING") vocabRetryKey.current = null;
         if (e.code === "IMAGE_EXPIRED") {
           setVImageId(null); setVRetryJob(null); sessionStorage.removeItem(vKey);
           setPendingVocab(null);
           if (fileToAnalyze) vocabUploadKeys.current.delete(fileToAnalyze);
         }
-        if (e.status === 404) setVRetryJob(null);
+        if (e.status === 404) { setVRetryJob(null); setActiveVocab(null); }
         setError(formatErrorMessage(e));
       }
     } finally {
-      vocabBusy.current = false;
-      setLoading(false);
+      if (run === vocabRun.current) { vocabBusy.current = false; setLoading(false); }
     }
   };
 
   const hasPendingVocab = pendingVocab === pendingJobKey("vocab");
+  async function findActiveVocab() {
+    return parseApiResponse(await fetchWithRetry("/api/analyze?active=1", { cache: "no-store", timeout: 15000 }, 1));
+  }
+  async function cancelVocab() {
+    if (!activeVocab || !window.confirm("Hủy tác vụ phân tích đang chạy trên tài khoản này? Các từ đã lưu vẫn được giữ.")) return;
+    const { jobId } = activeVocab;
+    const run = vocabRun.current;
+    try {
+      const result = await parseApiResponse(await fetchWithRetry("/api/analyze", {
+        method: "POST", headers: { "Content-Type": "application/json" }, timeout: 15000,
+        body: JSON.stringify({ cancel: true, jobId }),
+      }, 0));
+      if (run !== vocabRun.current) return;
+      setActiveVocab(null);
+      if (result.status !== "cancelled") { setVocabNotice("Tác vụ đã kết thúc."); return; }
+      ++vocabRun.current;
+      const key = pendingJobKey("vocab");
+      if (sessionStorage.getItem(key) === jobId) sessionStorage.removeItem(key);
+      vocabBusy.current = false;
+      setLoading(false); setPendingVocab(null); setVProgress(null); setVRetryJob(null);
+      setError(null); setVocabNotice("Đã hủy phân tích. Bạn có thể chọn ảnh khác.");
+    } catch { if (run === vocabRun.current) setVocabNotice("Chưa xác nhận được việc hủy. Hãy kiểm tra lại tiến độ."); }
+  }
   useEffect(() => {
     const key = pendingJobKey("vocab");
+    const run = ++vocabRun.current;
+    vocabBusy.current = false;
+    setLoading(false); setActiveVocab(null); setVocabNotice(""); setVRetryJob(null);
     setPendingVocab(sessionStorage.getItem(key) ? key : null);
-    if (sessionStorage.getItem(key)) analyze();
+    (async () => {
+      let active;
+      try { active = await findActiveVocab(); } catch { /* Offline: resume from this tab if possible. */ }
+      if (run !== vocabRun.current || vocabLocale.current !== targetLang) return;
+      if (active?.jobId) {
+        setActiveVocab(active);
+        if (active.targetLang !== targetLang) {
+          setVocabNotice("Đang phân tích bài bằng ngôn ngữ khác. Hãy chờ hoặc hủy tác vụ đó.");
+          return;
+        }
+        sessionStorage.setItem(key, active.jobId);
+        setPendingVocab(key);
+      }
+      if (sessionStorage.getItem(key)) analyze();
+    })();
+    return () => { ++vocabRun.current; };
   }, [pendingJobKey]);
 
   // --- Grammar handlers ---
@@ -1241,6 +1307,8 @@ export default function Home() {
           </button>
         </div>
 
+        {vocabNotice && <p role="status" className="mb-3 text-sm text-blue-200">{vocabNotice}</p>}
+        {activeVocab && <button type="button" onClick={cancelVocab} className="mb-4 rounded-xl border border-rose-400 px-4 py-2 text-rose-200">Hủy tác vụ phân tích</button>}
         {loading && vProgress && <div className="mb-4 text-sm text-blue-200" role="status">{vProgress.total ? `Đã xử lý ${vProgress.completed}/${vProgress.total} từ` : "Đang đọc từ và ngữ cảnh trong ảnh..."}<span className="block">{waitLabel(vProgress.elapsedMs)}</span>{vProgress.total > 0 && <progress className="mt-2 w-full" value={vProgress.completed} max={vProgress.total} aria-label="Số từ đã xử lý" />}</div>}
         {vRetryJob && !loading && <button onClick={() => analyze()} className="mb-4 rounded-lg bg-amber-600 px-4 py-2">{ptext("Thử lại nhóm lỗi")}</button>}
         {/* Error notification */}
