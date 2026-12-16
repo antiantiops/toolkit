@@ -1,8 +1,9 @@
 // ponytail: bounded retries for transient failures; abort cancels requests and backoff.
 export async function fetchWithRetry(url, options = {}, retries = 2, delay = 1000) {
-  const { timeout: timeoutMs = 120000, signal, ...init } = options;
+  const { timeout: timeoutMs = 120000, signal, respectRetryAfter = false, ...init } = options;
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    let backoff = delay * 2 ** attempt;
     signal?.throwIfAborted();
     const controller = new AbortController();
     const abort = () => controller.abort(signal.reason);
@@ -10,7 +11,13 @@ export async function fetchWithRetry(url, options = {}, retries = 2, delay = 100
     const timer = setTimeout(() => controller.abort(new DOMException('Request timed out', 'TimeoutError')), timeoutMs);
     try {
       const res = await fetch(url, { ...init, signal: controller.signal });
-      if (![502, 503, 504].includes(res.status) || attempt === retries) return res;
+      const retryAfter = respectRetryAfter ? res.headers.get('Retry-After') : null;
+      if (!([502, 503, 504].includes(res.status) || (respectRetryAfter && (res.status === 500 || (res.status === 429 && retryAfter)))) || attempt === retries) return res;
+      if (retryAfter) {
+        const wait = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+        if (wait > 15000 || (res.status === 429 && !Number.isFinite(wait))) return res;
+        if (Number.isFinite(wait)) backoff = Math.max(backoff, wait);
+      }
       await res.body?.cancel();
     } catch (err) {
       if (signal?.aborted) throw signal.reason;
@@ -23,7 +30,7 @@ export async function fetchWithRetry(url, options = {}, retries = 2, delay = 100
     await new Promise((resolve, reject) => {
       const cleanup = () => signal?.removeEventListener('abort', cancel);
       const cancel = () => { clearTimeout(wait); cleanup(); reject(signal.reason); };
-      const wait = setTimeout(() => { cleanup(); resolve(); }, delay * 2 ** attempt);
+      const wait = setTimeout(() => { cleanup(); resolve(); }, backoff);
       signal?.addEventListener('abort', cancel, { once: true });
       if (signal?.aborted) cancel();
     });
@@ -38,7 +45,7 @@ export async function parseApiResponse(res) {
     throw new Error(`HTTP ${res.status}: response không phải JSON (${res.headers.get("content-type") || "unknown"}). ${res.redirected ? "Request bị redirect; kiểm tra phiên đăng nhập. " : ""}${text.slice(0, 500)}`);
   }
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status}: ${data?.error || data?.message || "API error"}${data?.requestId ? `\nRequest ID: ${data.requestId}` : ""}${data?.stage ? `\nStage: ${data.stage}` : ""}`);
+    throw Object.assign(new Error(`HTTP ${res.status}: ${data?.error || data?.message || "API error"}${data?.requestId ? `\nRequest ID: ${data.requestId}` : ""}${data?.stage ? `\nStage: ${data.stage}` : ""}`), { status: res.status, code: data?.code });
   }
   if (!data || typeof data !== "object") throw new Error(`HTTP ${res.status}: JSON response rỗng hoặc sai kiểu`);
   return data;

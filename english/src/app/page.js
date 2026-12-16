@@ -111,6 +111,13 @@ export default function Home() {
   const [preview, setPreview] = useState(null);
   const [words, setWords] = useState([]);
   const [loading, setLoading] = useState(false);
+  const vocabBusy = useRef(false);
+  const vocabRetryKey = useRef(null);
+  const [pendingVocab, setPendingVocab] = useState(null);
+  const vocabLocale = useRef(targetLang);
+  vocabLocale.current = targetLang;
+  const needsMeaning = w => w.pending || typeof w.meaning !== "string" || !w.meaning.trim();
+  const missingCount = words.filter(needsMeaning).length;
   const [error, setError] = useState(null);
   const [lookup, setLookup] = useState(null);
   const lookupDialogRef = useRef(null);
@@ -239,11 +246,19 @@ export default function Home() {
   };
 
   const selectImage = (file, target) => {
+    if (target === "vocab" && (vocabBusy.current || sessionStorage.getItem(pendingJobKey("vocab")))) return;
     if (!file || !file.type.startsWith("image/")) return;
     if (file.size > 25 * 1024 * 1024) { alert("Ảnh quá lớn. Chọn ảnh dưới 25 MB."); return; }
     setCropPending({ file, target });
   };
 
+  const vocabUploadKeys = useRef(new WeakMap());
+  const uploadVocab = async file => {
+    let key = vocabUploadKeys.current.get(file);
+    if (!key) { key = crypto.randomUUID(); vocabUploadKeys.current.set(file, key); }
+    const body = new FormData(); body.append("file", file);
+    return parseApiResponse(await fetchWithRetry("/api/upload", { method: "POST", headers: { "Idempotency-Key": key }, body, timeout: 90000, respectRetryAfter: true }, 2));
+  };
   const startConfirmUpload = async (file, target) => {
     setConfirmAnalyze({
       file,
@@ -256,8 +271,7 @@ export default function Home() {
     try {
       const fd = new FormData();
       fd.append("file", file);
-      const res = await fetchWithRetry("/api/upload", { method: "POST", body: fd, timeout: 90000 }, 2, 1000);
-      const data = await parseApiResponse(res);
+      const data = target === "vocab" ? await uploadVocab(file) : await parseApiResponse(await fetchWithRetry("/api/upload", { method: "POST", body: fd, timeout: 90000 }, 2, 1000));
       if (!data.id) throw new Error(data.error || "Không nhận được mã ảnh tải lên");
       if (target === "vocab") setVImageId(data.id);
       if (target === "grammar") setGImageId(data.id);
@@ -318,6 +332,7 @@ export default function Home() {
   }, [targetLang]);
 
   const clearCachedLesson = async (type = "vocab") => {
+    if (type === "vocab" && (vocabBusy.current || sessionStorage.getItem(pendingJobKey("vocab")))) return;
     try {
       await fetch(`/api/session?type=${type}&targetLang=${encodeURIComponent(targetLang || "vi")}`, { method: "DELETE" });
     } catch {}
@@ -356,6 +371,7 @@ export default function Home() {
 
   const handleFile = useCallback((file) => {
     if (!file || !file.type.startsWith("image/")) return;
+    vocabRetryKey.current = null;
     skipVocabRestore.current = true;
     setPreview(URL.createObjectURL(file));
     setImage(file);
@@ -373,53 +389,74 @@ export default function Home() {
     selectImage(e.dataTransfer.files[0], "vocab");
   }, [handleFile]);
 
-  const analyze = async (targetArg = null) => {
+  const analyze = async (targetArg = null, missing = false) => {
+    if (vocabBusy.current) return;
     const idToAnalyze = typeof targetArg === "string" ? targetArg : vImageId;
     const fileToAnalyze = targetArg instanceof File || targetArg instanceof Blob ? targetArg : image;
     const vKey = pendingJobKey("vocab");
-    if (!vRetryJob && !idToAnalyze && !fileToAnalyze && !sessionStorage.getItem(vKey)) return;
+    if (!missing && !vRetryJob && !idToAnalyze && !fileToAnalyze && !sessionStorage.getItem(vKey)) return;
+    vocabBusy.current = true;
+    skipVocabRestore.current = true;
     setLoading(true);
     setError(null);
+    setVProgress(null);
     try {
       let jobId = sessionStorage.getItem(vKey);
+      if (missing && !jobId) {
+        if (vocabRetryKey.current?.locale !== targetLang) vocabRetryKey.current = { locale: targetLang, key: crypto.randomUUID() };
+        const started = await parseApiResponse(await fetchWithRetry("/api/analyze", {
+          method: "POST", headers: { "Content-Type": "application/json" }, timeout: 15000,
+          body: JSON.stringify({ missing: true, retryKey: vocabRetryKey.current.key, targetLang }), respectRetryAfter: true,
+        }, 2));
+        jobId = started.jobId;
+        if (!jobId) throw new Error("Server không trả jobId");
+        vocabRetryKey.current = null;
+        sessionStorage.setItem(vKey, jobId);
+        setPendingVocab(vKey);
+      }
       if (vRetryJob && !jobId) {
         const retry = await parseApiResponse(await fetchWithRetry("/api/analyze", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jobId: vRetryJob, retry: true, targetLang }), timeout: 15000 }, 0));
         jobId = retry.jobId;
         sessionStorage.setItem(vKey, jobId);
+        setPendingVocab(vKey);
       }
       if (!jobId) {
         let imageId = idToAnalyze;
         if (!imageId) {
-          const fd = new FormData(); fd.append("file", fileToAnalyze);
-          const uploaded = await parseApiResponse(await fetchWithRetry("/api/upload", { method: "POST", body: fd, timeout: 90000 }, 0));
+          const uploaded = await uploadVocab(fileToAnalyze);
           imageId = uploaded.id;
-          setVImageId(imageId);
+          if (!imageId) throw new Error("Không nhận được mã ảnh tải lên");
+          if (vocabLocale.current === targetLang) setVImageId(imageId);
         }
         const started = await parseApiResponse(await fetchWithRetry("/api/analyze", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ imageId, targetLang }), timeout: 15000,
-        }, 0));
+          body: JSON.stringify({ imageId, targetLang }), timeout: 15000, respectRetryAfter: true,
+        }, 2));
         jobId = started.jobId;
         if (!jobId) throw new Error("Server không trả jobId");
         sessionStorage.setItem(vKey, jobId);
+        setPendingVocab(vKey);
       }
       let data;
       const deadline = Date.now() + 15 * 60 * 1000;
-      while (Date.now() < deadline) {
-        const statusRes = await fetchWithRetry(`/api/analyze?jobId=${encodeURIComponent(jobId)}`, { timeout: 15000, cache: "no-store" }, 2, 1500);
-        if (statusRes.status === 404) sessionStorage.removeItem(vKey);
+      while (vocabLocale.current === targetLang && Date.now() < deadline) {
+        const statusRes = await fetchWithRetry(`/api/analyze?jobId=${encodeURIComponent(jobId)}`, { timeout: 15000, cache: "no-store", respectRetryAfter: true }, 2, 1500);
+        if (statusRes.status === 404) { sessionStorage.removeItem(vKey); setPendingVocab(key => key === vKey ? null : key); }
         data = await parseApiResponse(statusRes);
-        setVProgress({ ...data.progress, stage: data.stage });
-        if (data.words?.length) setWords(data.words);
+        if (vocabLocale.current !== targetLang) return;
+        setVProgress({ ...data.progress, stage: data.stage, status: data.status });
+        if (data.code !== "STALE_LESSON" && data.words?.length) setWords(data.words);
         if (data.status === "failed" || data.status === "partial") {
-          setVRetryJob(jobId);
+          setVRetryJob(data.code ? null : jobId);
           sessionStorage.removeItem(vKey);
-          throw new Error(`${data.error || data.failures?.map(f => `Nhóm ${f.offset / 3 + 1}: ${f.error}`).join("\n")}\nRequest ID: ${data.requestId || jobId}\nStage: ${data.stage || "AI"}`);
+          setPendingVocab(null);
+          throw Object.assign(new Error(`${data.error || data.failures?.map(f => `Nhóm ${f.offset / 3 + 1}: ${f.error}`).join("\n")}\nRequest ID: ${data.requestId || jobId}\nStage: ${data.stage || "AI"}`), { code: data.code });
         }
-        if (data.status === "completed") { setVRetryJob(null); sessionStorage.removeItem(vKey); break; }
+        if (data.status === "completed") { setVRetryJob(null); sessionStorage.removeItem(vKey); setPendingVocab(null); break; }
         await new Promise(resolve => setTimeout(resolve, 3000));
       }
-      if (data?.status !== "completed") throw new Error(`Tác vụ vẫn đang chạy. Tải lại trang để tiếp tục. Job ID: ${jobId}`);
+      if (vocabLocale.current !== targetLang) return;
+      if (data?.status !== "completed") throw new Error(`Bấm Kiểm tra lại tiến độ để tiếp tục. Job ID: ${jobId}`);
       setWords(data.words || []);
       if (data.preview) setPreview(data.preview);
       setPractice(false);
@@ -427,15 +464,28 @@ export default function Home() {
       setMatchAnswers({});
       setFillAnswers({});
     } catch (e) {
-      setError(formatErrorMessage(e));
+      if (vocabLocale.current === targetLang) {
+        if (e.code === "NOTHING_MISSING") vocabRetryKey.current = null;
+        if (e.code === "IMAGE_EXPIRED") {
+          setVImageId(null); setVRetryJob(null); sessionStorage.removeItem(vKey);
+          setPendingVocab(null);
+          if (fileToAnalyze) vocabUploadKeys.current.delete(fileToAnalyze);
+        }
+        if (e.status === 404) setVRetryJob(null);
+        setError(formatErrorMessage(e));
+      }
     } finally {
+      vocabBusy.current = false;
       setLoading(false);
     }
   };
 
+  const hasPendingVocab = pendingVocab === pendingJobKey("vocab");
   useEffect(() => {
-    if (sessionStorage.getItem(pendingJobKey("vocab"))) analyze();
-  }, []);
+    const key = pendingJobKey("vocab");
+    setPendingVocab(sessionStorage.getItem(key) ? key : null);
+    if (sessionStorage.getItem(key)) analyze();
+  }, [pendingJobKey]);
 
   // --- Grammar handlers ---
   const handleGFile = useCallback((file) => {
@@ -830,7 +880,7 @@ export default function Home() {
                   onClick={() => startConfirmUpload(confirmAnalyze.file, confirmAnalyze.target)}
                   className="flex-1 rounded-xl bg-amber-600 hover:bg-amber-500 py-3 text-sm font-semibold text-white shadow-lg transition-colors"
                 >
-                  {ptext("Thử lại")}
+                  {ptext(confirmAnalyze.target === "vocab" ? "Gửi lại ảnh" : "Thử lại")}
                 </button>
               ) : confirmAnalyze.loading ? (
                 <button
@@ -1169,8 +1219,8 @@ export default function Home() {
         {preview && <div className="text-center mb-6"><img src={preview} alt="preview" className="max-h-64 sm:max-h-72 max-w-full rounded-xl border border-slate-700 inline-block" /></div>}
 
         <div className="text-center mb-6">
-          <button onClick={analyze} disabled={!image || loading} className="w-full sm:w-auto px-6 sm:px-8 py-3 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-700 disabled:cursor-not-allowed rounded-xl font-semibold text-base sm:text-lg transition-colors">
-            {loading ? <span className="flex items-center gap-2 justify-center"><span className="w-5 h-5 border-2 border-slate-400 border-t-blue-400 rounded-full animate-spin" />{ptext("Đang phân tích...")}</span> : ptext("🔍 Phân tích từ vựng")}
+          <button onClick={() => analyze()} disabled={loading || (!image && !vImageId && !vRetryJob && !hasPendingVocab)} className="w-full sm:w-auto px-6 sm:px-8 py-3 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-700 disabled:cursor-not-allowed rounded-xl font-semibold text-base sm:text-lg transition-colors">
+            {loading ? ptext("Đang xử lý...") : ptext(hasPendingVocab ? "Kiểm tra lại tiến độ" : "🔍 Phân tích từ vựng")}
           </button>
         </div>
 
@@ -1182,9 +1232,11 @@ export default function Home() {
         {words.length > 0 && (
           <div className="flex items-center justify-center gap-3 mb-4">
             <p className="text-slate-400">✅ Tìm thấy {words.length} từ vựng</p>
+            {missingCount > 0 && <button type="button" disabled={loading} onClick={() => analyze(null, true)} className="rounded-lg bg-amber-700 px-3 py-2 text-sm disabled:opacity-50">Bổ sung {missingCount} từ còn thiếu</button>}
             <button
               type="button"
-              onClick={clearCachedLesson}
+              disabled={loading || hasPendingVocab}
+              onClick={() => clearCachedLesson()}
               className="text-xs text-red-400 hover:text-red-300 hover:underline px-2 py-1 rounded bg-slate-800/80"
               title="Xóa bài học đang lưu trên server"
             >
@@ -1300,7 +1352,7 @@ export default function Home() {
                         <span className="text-slate-500">Ví dụ:</span> {clickableText(w.example)}<CopyBtn text={w.example} /><SpeakBtn text={w.example} aria-label="Nghe ví dụ" title="Nghe ví dụ" className="ml-2 text-sm text-slate-300 hover:text-white">🔊</SpeakBtn>
                         {w.exampleVietnamese && <div className="text-slate-400 italic mt-1">{w.exampleVietnamese}</div>}
                       </div>
-                      {w.pending && <div className="text-sm text-blue-300">Đang bổ sung nghĩa và mẹo dùng...</div>}
+                      {needsMeaning(w) && <div className="text-sm text-blue-300">{loading && vProgress?.status === "running" && vProgress.stage === "enrich" ? "Đang bổ sung nghĩa và mẹo dùng..." : "Chưa bổ sung đủ nghĩa và mẹo dùng"}</div>}
                       {w.synonyms && !w.contrastTip && (
                         <div className="text-sm text-slate-300">
                           <span className="text-slate-400 font-medium">Đồng nghĩa:</span>{!w.synonymsInBook && <AiTag />} {renderAnnotatedWords(w.synonyms)}<CopyBtn text={w.synonyms} />
