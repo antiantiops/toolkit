@@ -73,9 +73,9 @@ function loadAuraMeter(){
   return moduleLoad;
 }
 
-export default function QuestAuraMeter({rootRef,mode,energy=0,finishing,onFinish}){
-  const stage=finishing?STAGES[2]:stageFromMode(mode);
-  const charge=Math.min(98,clampEnergy(energy));
+export default function QuestAuraMeter({mode,energy=0}){
+  const charge=clampEnergy(energy);
+  const stage=charge>=99.8?STAGES[2]:stageFromMode(mode);
   const chargePct=Math.round(charge);
   const chargeLevel=levelFromEnergy(charge);
   const [reduced,setReduced]=useState(true);
@@ -135,16 +135,11 @@ export default function QuestAuraMeter({rootRef,mode,energy=0,finishing,onFinish
     </ol>
   );
 
-  const finishTrack=finishing&&<div className="quest-aura-finish" aria-hidden="true" style={{'--quest-charge':`${charge}%`}}>
-    <div className="quest-aura-finish-fill" />
-    <i className="quest-aura-finish-burst" onAnimationEnd={onFinish} />
-  </div>;
-
   return(
-    <div ref={rootRef}
+    <div
       className={`quest-aura ${showAura?'is-aura':'is-fallback'} lv-${chargeLevel}`}
       role="group"
-      aria-label={finishing?'Thanh Aura: đang về đích':`Thanh năng lượng Aura: ${chargePct}%, chặng ${stage.level} trên 3, ${stage.label}`}
+      aria-label={`Thanh năng lượng Aura: ${chargePct}%, cấp ${chargeLevel} trên 3, chặng ${stage.label}`}
     >
       <div className="quest-aura-stage">
         {showAura?(
@@ -152,17 +147,15 @@ export default function QuestAuraMeter({rootRef,mode,energy=0,finishing,onFinish
             <div className="quest-aura-host" aria-hidden="true" inert>
               <aura-meter ref={meterRef} />
             </div>
-            {finishTrack}
             {labels}
           </div>
         ):(
           <div className="quest-aura-fallback">
-            <div className="quest-aura-fallback-lv" aria-hidden="true">{lvLabel}</div>
+            <div key={chargeLevel} className={`quest-aura-fallback-lv${!reduced&&chargeLevel>0?' is-pulse':''}`} aria-hidden="true">{lvLabel}</div>
             <div className="quest-aura-fallback-pill">
               <div className={`quest-aura-fallback-fill lv-${chargeLevel}`} style={{width:`${charge}%`}} aria-hidden="true" />
               <i className="quest-aura-seg" style={{left:'33.33%'}} aria-hidden="true" />
               <i className="quest-aura-seg" style={{left:'66.66%'}} aria-hidden="true" />
-              {finishTrack}
               {labels}
             </div>
           </div>
