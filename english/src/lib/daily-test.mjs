@@ -32,7 +32,7 @@ export function normalizeLesson(mode, value) {
   return null;
 }
 export function completeSources(sources) { return !!sources?.vocab?.length && !!(sources?.grammar?.rules?.length || sources?.grammar?.mistakes?.length); }
-export function dailyQuizKey(sourceDate) { return `english-v2:${sourceDate}`; }
+export function dailyQuizKey(sourceDate) { return `english-v3:${sourceDate}`; }
 export function fallbackKey(sourceDate, sources) { return `${dailyQuizKey(sourceDate)}:saved:${createHash(JSON.stringify(sources))}`; }
 function createHash(value) { return createHashImpl('sha256').update(value).digest('hex'); }
 
@@ -76,6 +76,10 @@ export function pinDailyAttempt(owner, day, quiz) {
   if (!owner || !validDay(day) || !Array.isArray(quiz)) return null;
   const snapshot = validateQuiz(quiz);
   const db = store();
+  const previous = readAttempt(owner, day);
+  if (previous && previous.result === null && previous.quiz[0]?.kind === 'complete' && !previous.quiz[0].choices) {
+    db.prepare('UPDATE daily_attempts SET quiz=? WHERE owner=? AND day=? AND result IS NULL AND quiz=?').run(JSON.stringify(snapshot), owner, day, JSON.stringify(previous.quiz));
+  }
   db.prepare('INSERT OR IGNORE INTO daily_attempts(owner,day,quiz,result) VALUES(?,?,?,NULL)').run(owner, day, JSON.stringify(snapshot));
   return readAttempt(owner, day);
 }
@@ -88,10 +92,7 @@ export function submitDailyAttempt(owner, day, answers) {
   const usedBank = new Set();
   for (let i = 0; i < attempt.quiz.length; i++) {
     const q = attempt.quiz[i], answer = answers[i];
-    if (q.kind === 'complete') {
-      if (typeof answer !== 'string' || answer.trim().length > 100 || !/^[A-Za-z]+(?:['-][A-Za-z]+)*$/.test(answer.trim())) return null;
-      if (answer.trim().toLowerCase() === q.answer.toLowerCase()) score++;
-    } else if (q.choices || q.kind === 'bank') {
+    if (q.choices || q.kind === 'bank') {
       const count = q.kind === 'bank' ? attempt.quiz[4].bank.length : q.choices.length;
       if (!Number.isInteger(answer) || answer < 0 || answer >= count) return null;
       if (q.kind === 'bank') {
@@ -100,7 +101,7 @@ export function submitDailyAttempt(owner, day, answers) {
       }
       if (answer === q.answer) score++;
     } else {
-      if (!Array.isArray(answer) || answer.length !== q.chunks.length || answer.some(x => !Number.isInteger(x) || x < 0 || x >= q.chunks.length) || new Set(answer).size !== q.chunks.length) return null;
+      if (!q.chunks || !Array.isArray(answer) || answer.length !== q.chunks.length || answer.some(x => !Number.isInteger(x) || x < 0 || x >= q.chunks.length) || new Set(answer).size !== q.chunks.length) return null;
       if (answer.every((x, j) => x === q.answer[j])) score++;
     }
   }
@@ -122,7 +123,7 @@ export function pruneDailyAttempts(day) {
 export function publicDailyAttempt(attempt) {
   if (!attempt) return null;
   if (attempt.quiz[0]?.version === 2) {
-    const directions = { definition:'Choose the word that matches each definition.', synonym:'Choose the synonym for each word.', antonym:'Choose the antonym for each word.', complete:'Type one word to complete each definition.', bank:'Complete each sentence with a word or phrase from the box. Use each option at most once. One option is extra.', grammar:'Choose the phrase that best completes each sentence.' };
+    const directions = { definition:'Choose the word that matches each definition.', synonym:'Choose the synonym for each word.', antonym:'Choose the antonym for each word.', complete:'Choose the word that completes each definition.', bank:'Complete each sentence with a word or phrase from the box. Use each option at most once. One option is extra.', grammar:'Choose the phrase that best completes each sentence.' };
     return { day: attempt.day, quiz: attempt.quiz.map(q => ({ version: 2, kind: q.kind, directions: directions[q.kind], type: q.type, prompt: q.prompt, ...(q.bank ? { bank: q.bank } : q.choices ? { choices: q.choices } : {}), ...(attempt.result ? { hard: q.hard, answer: q.answer, explanation: q.explanation } : {}) })), result: attempt.result };
   }
   const labels = { 'Từ vựng': 'Vocabulary', 'Đọc hiểu': 'Reading Comprehension', 'Ngữ pháp': 'Grammar' };
@@ -145,10 +146,6 @@ export function validateQuiz(input) {
         if (!gaps || gaps.length !== 1 || gaps[0] !== '____') throw new Error('invalid quiz');
       }
       if (i !== 4 && q.bank !== undefined) throw new Error('invalid quiz');
-      if (q.kind === 'complete') {
-        if (!validText(q.answer, 100) || !word.test(q.answer) || q.choices !== undefined) throw new Error('invalid quiz');
-        return item;
-      }
       const count = q.kind === 'grammar' ? 3 : 4;
       if (!Number.isInteger(q.answer) || q.answer < 0 || q.answer >= count) throw new Error('invalid quiz');
       const field = q.kind === 'bank' ? 'bank' : 'choices';
@@ -156,6 +153,7 @@ export function validateQuiz(input) {
       if (q.kind === 'bank' && i > 4) return item;
       const options = q[field];
       if (!Array.isArray(options) || options.length !== count || [...options].some(x => !validText(x, 350)) || new Set(options.map(x => x.trim().toLowerCase())).size !== count) throw new Error('invalid quiz');
+      if (q.kind === 'complete' && options.some(x => x.length > 100 || !word.test(x))) throw new Error('invalid quiz');
       return { ...item, [field]: options };
     });
     if (new Set(quiz.slice(4,7).map(q => q.answer)).size !== 3) throw new Error('invalid quiz');
