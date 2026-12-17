@@ -1,7 +1,25 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { RobotHead } from "robot-heads";
+
+async function flyWord(layer, label, from, to, signal) {
+  if (signal.aborted || !layer || !from?.width || !to?.width) return;
+  const token = document.createElement("span");
+  token.setAttribute("aria-hidden", "true");
+  token.dataset.bankFlight = "";
+  token.textContent = label;
+  token.className = "pointer-events-none absolute z-50 rounded-md border border-sky-400 bg-sky-950 px-2 py-1 text-sm text-sky-200";
+  const frame = layer.getBoundingClientRect();
+  Object.assign(token.style, { left: `${from.left - frame.left + layer.scrollLeft}px`, top: `${from.top - frame.top + layer.scrollTop}px`, maxWidth: `${frame.width}px` });
+  layer.append(token);
+  const animation = token.animate([{ transform: "translate(0, 0)" }, { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px)` }], { duration: 230, easing: "cubic-bezier(.22,.75,.3,1)" });
+  const cancel = () => { token.remove(); animation.cancel(); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try { await animation.finished; } catch { /* Interrupted by navigation or another choice. */ }
+  finally { signal.removeEventListener("abort", cancel); token.remove(); }
+}
 
 export default function DailyTest({ open, onClose, targetLang }) {
   const resultDialog = useRef(null);
@@ -9,6 +27,7 @@ export default function DailyTest({ open, onClose, targetLang }) {
   const dialog = useRef(null), opener = useRef(null), closeTimer = useRef(null), request = useRef(null);
   const [attempt, setAttempt] = useState(null), [history, setHistory] = useState(null), [offDay, setOffDay] = useState(false), [selected, setSelected] = useState(null);
   const scroller = useRef(null);
+  const wordBank = useRef(null), flight = useRef(null);
   const [current, setCurrent] = useState(0), [panel, setPanel] = useState(null);
   const [bankTarget, setBankTarget] = useState(null);
   const [answers, setAnswers] = useState({}), [missing, setMissing] = useState([]), [error, setError] = useState("");
@@ -33,10 +52,13 @@ export default function DailyTest({ open, onClose, targetLang }) {
   }, [open, retry, targetLang]);
   useEffect(() => {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const sync = () => setReduced(media.matches);
+    const cancel = () => flight.current?.abort();
+    const sync = () => { cancel(); setReduced(media.matches); };
     sync(); media.addEventListener("change", sync);
-    return () => media.removeEventListener("change", sync);
+    window.addEventListener("resize", cancel);
+    return () => { cancel(); media.removeEventListener("change", sync); window.removeEventListener("resize", cancel); };
   }, []);
+  useEffect(() => () => flight.current?.abort(), [open, targetLang, retry]);
   useEffect(() => {
     if (celebrate && open) resultDialog.current?.showModal();
   }, [celebrate, open]);
@@ -46,7 +68,7 @@ export default function DailyTest({ open, onClose, targetLang }) {
     dialog.current?.querySelector("[data-daily-close]")?.focus();
   }
   function finishClose() { const el = dialog.current; if (!el?.open) return; clearTimeout(closeTimer.current); closeTimer.current = null; el.close(); }
-  function close() { const el = dialog.current; if (!el?.open || el.dataset.closing === "true") return; request.current?.abort(); if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { finishClose(); return; } el.dataset.closing = "true"; closeTimer.current = setTimeout(finishClose, 300); }
+  function close() { const el = dialog.current; if (!el?.open || el.dataset.closing === "true") return; flight.current?.abort(); request.current?.abort(); if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { finishClose(); return; } el.dataset.closing = "true"; closeTimer.current = setTimeout(finishClose, 300); }
   function handleCancel(event) { if (event.target !== dialog.current) return; event.preventDefault(); close(); }
   function handleAnimationEnd(event) { if (event.target === dialog.current && event.animationName === "ai-study-dialog-exit") finishClose(); }
   function handleClose(event) { if (event.target !== dialog.current) return; clearTimeout(closeTimer.current); closeTimer.current = null; delete dialog.current?.dataset.closing; onClose(); requestAnimationFrame(() => opener.current?.focus?.()); }
@@ -55,13 +77,45 @@ export default function DailyTest({ open, onClose, targetLang }) {
   const answered = quiz.filter(isAnswered).length;
   const active = !loading && !offDay && !missing.length && attempt && !attempt.result && quiz.length > 0;
   function goTo(i) {
+    flight.current?.abort();
     setCurrent(i); setPanel(null); setBankTarget(null);
     requestAnimationFrame(() => {
       if (scroller.current) scroller.current.scrollTop = 0;
       dialog.current?.querySelector(`[data-mobile-question="${i}"]`)?.focus({ preventScroll: true });
     });
   }
-  const isBank = q => q.version === 2 && q.kind === "bank";
+  const isBank = q => q?.version === 2 && q.kind === "bank";
+  const words = quiz[4]?.bank || [];
+  const showBank = active && isBank(quiz[current]);
+  const taken = n => [4, 5, 6].some(i => i !== current && answers[i] === n);
+  async function chooseWord(n, i = current) {
+    const previous = answers[i];
+    if (!showBank || i !== current || pending || n === previous || (n !== undefined && taken(n))) return;
+    flight.current?.abort();
+    const layer = dialog.current;
+    const inline = () => layer.querySelector(`[data-bank-slot="${i}"]`);
+    const tile = index => wordBank.current?.querySelector(`[data-bank-word="${index}"]`);
+    const oldRect = inline()?.getBoundingClientRect(), newRect = tile(n)?.getBoundingClientRect();
+    const commit = () => setAnswers(prev => ({ ...prev, [i]: n }));
+    const animate = !window.matchMedia("(prefers-reduced-motion: reduce)").matches && typeof layer.animate === "function";
+    flushSync(commit);
+    if (n === undefined) tile(previous)?.focus({ preventScroll: true });
+    else inline()?.querySelector("button")?.focus({ preventScroll: true });
+    if (!animate) return;
+    const controller = new AbortController(); flight.current = controller;
+    const returned = tile(previous)?.firstElementChild;
+    const hidden = [inline()?.firstElementChild, returned].filter(Boolean);
+    const reveal = () => hidden.forEach(el => { el.style.opacity = ""; });
+    controller.signal.addEventListener("abort", reveal, { once: true });
+    hidden.forEach(el => { el.style.opacity = "0"; });
+    try {
+      if (previous !== undefined) await flyWord(layer, words[previous], oldRect, tile(previous)?.getBoundingClientRect(), controller.signal);
+      if (!controller.signal.aborted && returned) returned.style.opacity = "";
+      if (n !== undefined) await flyWord(layer, words[n], newRect, inline()?.getBoundingClientRect(), controller.signal);
+    } finally {
+      if (flight.current === controller) { reveal(); flight.current = null; }
+    }
+  }
   const missingNames = missing.map(x => x === "vocab" ? "Vocabulary" : x === "grammar" ? "Grammar" : x).join(" and ");
   async function submit() {
     if (!attempt || answered !== quiz.length || pending) return;
@@ -101,18 +155,29 @@ export default function DailyTest({ open, onClose, targetLang }) {
       {loading ? <p role="status" className="py-8 text-center">Loading test…</p> : offDay ? <><p role="status" className="py-8 text-center">No test is available today. Please try again later.</p>{history?.length ? <p className="text-sm">{history.length} results in history to review below.</p> : <p className="text-sm text-slate-300">No tests in history yet.</p>}</> : error && !attempt ? <div role="alert" className="py-6 text-center"><p>{error}</p><button type="button" onClick={() => setRetry(x => x + 1)} className="mt-3 rounded-xl bg-sky-600 px-4 py-2 font-semibold">Reload</button></div> : missing.length ? <p role="status" className="py-8 text-center">Missing saved data: {missingNames}.</p> : attempt && !attempt.result ? <>
           <p className="mb-2 hidden text-sm text-slate-300 sm:block">Test for {attempt.day}</p>
           <p aria-live="polite" className="mb-3 hidden text-sky-300 sm:block">Answered {answered}/{quiz.length}</p>
-          <div ref={scroller} className="min-h-0 flex-1 space-y-4 overflow-y-auto max-sm:px-4 max-sm:py-3 sm:max-h-[48dvh] sm:pr-1">
+          <section ref={wordBank} data-mobile-bank aria-label="Part II word bank" inert={!showBank} aria-hidden={!showBank} className={`grid shrink-0 transition-[grid-template-rows,opacity] duration-200 motion-reduce:transition-none sm:hidden ${showBank ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0"}`}>
+            <div className="min-h-0 overflow-hidden px-4"><div className="mt-2 rounded-xl border border-slate-700 bg-slate-800/60 p-2">
+              <h3 className="mb-1 px-1 text-xs font-semibold text-sky-300">Part II · Word Bank</h3>
+              <div className="grid grid-cols-2 gap-2">{words.map((word, n) => {
+                const used = taken(n), placed = answers[current] === n;
+                return <button key={n} data-bank-word={n} type="button" aria-label={word} disabled={!showBank || pending || used || placed} onClick={() => chooseWord(n)} className="min-h-11 min-w-0 rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-sm font-medium break-words enabled:hover:border-sky-400 disabled:border-dashed"><span className={used || placed ? "invisible" : ""}>{word}</span></button>;
+              })}</div>
+            </div></div>
+          </section>
+          <div ref={scroller} onScroll={() => flight.current?.abort()} className="min-h-0 flex-1 space-y-4 overflow-y-auto max-sm:px-4 max-sm:py-3 sm:max-h-[48dvh] sm:pr-1">
           {panel === "help" && <aside className="rounded-xl border border-slate-700 bg-slate-800 p-3 text-sm sm:hidden"><p>10 questions. One point per question.</p><p>A test is available every day on the Vietnam calendar.</p><p className="mt-1">Test for {attempt.day}</p></aside>}
           {panel === "list" && <nav aria-label="Question navigation" className="grid grid-cols-5 gap-2 sm:hidden">{quiz.map((q, i) => <button key={i} type="button" aria-current={i === current ? "step" : undefined} aria-label={`Question ${i + 1}: ${isAnswered(q, i) ? "answered" : "unanswered"}`} onClick={() => goTo(i)} className={`min-h-11 rounded-lg border ${isAnswered(q, i) ? "border-sky-400 bg-sky-950 text-sky-200" : "border-slate-600"}`}>{i + 1}</button>)}</nav>}
           {quiz.map((q, i) => {
+            const [beforeBlank, afterBlank] = isBank(q) ? q.prompt.split("____", 2) : [];
             const part = q.version === 2 && ({ 0: "I", 4: "II", 7: "III" })[i];
             return <fieldset key={i} className={`min-w-0 sm:rounded-xl sm:border sm:border-slate-700 sm:p-4 ${i === current ? "" : "hidden sm:block"}`} disabled={pending}>
             <legend className="sr-only px-1 text-xs font-semibold text-sky-300 sm:not-sr-only">Question {i + 1} · {q.type}</legend>
             <h3 data-mobile-question={i} tabIndex={-1} className="mb-2 flex items-center justify-between gap-2 text-xs uppercase tracking-wider text-sky-300 sm:hidden"><span>Question {i + 1} / {quiz.length}</span><span className="rounded-full bg-slate-800 px-3 py-1 normal-case tracking-normal">{q.type}</span></h3>
-            {part && <><h3 className="mb-1 text-sm font-semibold">Part {part} · {q.type}</h3><p className="mb-3 text-sm text-slate-300">Directions: {q.directions}</p></>}
-            {(q.bank || isBank(q)) && <section aria-label="Word bank options" className={`rounded-xl border border-slate-700 p-4 ${q.bank ? "" : "sm:hidden"}`}><div className="flex flex-wrap gap-2">{quiz[4].bank.map((word, n) => <button key={n} type="button" disabled={pending || bankTarget === null || [4, 5, 6].some(i => i !== bankTarget && answers[i] === n)} onClick={() => { if (bankTarget === null) return; setAnswers(prev => ({ ...prev, [bankTarget]: n })); setBankTarget(null); }} className="rounded-lg border border-slate-600 px-3 py-2 disabled:opacity-40">{word}</button>)}</div></section>}
-            <p className="mb-3 text-sm font-medium max-sm:mt-3 max-sm:text-xl max-sm:leading-snug">{q.prompt}</p>
-            {q.chunks ? <div className="flex flex-wrap gap-2" aria-label={`Phrases for question ${i + 1}`}>{q.chunks.map((chunk, n) => <button key={n} type="button" disabled={(answers[i] || []).includes(n)} onClick={() => setAnswers(prev => ({ ...prev, [i]: [...(prev[i] || []), n] }))} className="rounded-lg border border-slate-600 px-3 py-2 text-sm hover:bg-slate-800 disabled:opacity-40">{chunk}</button>)}<span aria-live="polite" className="basis-full min-h-6">{(answers[i] || []).map(n => q.chunks[n]).join(" ")}</span><button type="button" disabled={pending} onClick={() => setAnswers(prev => ({ ...prev, [i]: [] }))} className="text-xs underline">Clear order</button></div> : isBank(q) ? <div className="space-y-2"><button type="button" aria-label={`Blank for question ${i + 1}: ${quiz[4].bank[answers[i]] ?? "empty"}`} aria-pressed={bankTarget === i} onClick={() => setBankTarget(i)} className="rounded-lg border border-slate-600 px-3 py-2 aria-pressed:border-sky-400 aria-pressed:bg-sky-950">{Number.isInteger(answers[i]) ? quiz[4]?.bank?.[answers[i]] : "Choose blank"}</button>{Number.isInteger(answers[i]) && <button type="button" onClick={() => setAnswers(prev => { const next = { ...prev }; delete next[i]; return next; })} className="ml-2 text-xs underline">Clear answer</button>}</div> : <div className="grid gap-2 sm:grid-cols-2">{q.choices.map((choice, n) => <label key={n} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm max-sm:min-h-12 max-sm:rounded-xl max-sm:py-3 max-sm:text-base ${answers[i] === n ? "border-sky-400 bg-sky-950" : "border-slate-700 hover:bg-slate-800 max-sm:bg-slate-800/50"}`}><input className="max-sm:h-5 max-sm:w-5 max-sm:shrink-0 max-sm:accent-sky-400" type="radio" name={`daily-test-${i}`} value={n} checked={answers[i] === n} onChange={() => setAnswers(prev => ({ ...prev, [i]: n }))} />{q.version === 2 ? `${String.fromCharCode(65 + n)}. ` : ""}{choice}</label>)}</div>}
+            {part && <><h3 className={`mb-1 text-sm font-semibold ${isBank(q) ? "hidden sm:block" : ""}`}>Part {part} · {q.type}</h3><p className={`mb-3 text-sm text-slate-300 ${isBank(q) ? "hidden sm:block" : ""}`}>Directions: {q.directions}</p></>}
+            {q.bank && <section aria-label="Word bank options" className="hidden rounded-xl border border-slate-700 p-4 sm:block"><div className="flex flex-wrap gap-2">{quiz[4].bank.map((word, n) => <button key={n} type="button" disabled={pending || bankTarget === null || [4, 5, 6].some(i => i !== bankTarget && answers[i] === n)} onClick={() => { if (bankTarget === null) return; setAnswers(prev => ({ ...prev, [bankTarget]: n })); setBankTarget(null); }} className="rounded-lg border border-slate-600 px-3 py-2 disabled:opacity-40">{word}</button>)}</div></section>}
+            <p className={`mb-3 text-sm font-medium max-sm:mt-3 max-sm:text-xl max-sm:leading-snug ${isBank(q) ? "hidden sm:block" : ""}`}>{q.prompt}</p>
+            {isBank(q) && <p className="mt-3 text-xl leading-relaxed sm:hidden">{beforeBlank}<span data-bank-slot={i} className="inline-flex min-h-11 min-w-16 max-w-full items-center justify-center align-middle rounded-md border-b-2 border-sky-400 bg-sky-950 px-2 text-sky-200">{Number.isInteger(answers[i]) ? <button type="button" className="min-h-11 break-words" aria-label={`Blank for question ${i + 1}: ${words[answers[i]]}`} title="Remove answer" onClick={() => chooseWord(undefined, i)}>{words[answers[i]]}</button> : <span aria-label="Empty blank">____</span>}</span>{afterBlank}</p>}
+            {q.chunks ? <div className="flex flex-wrap gap-2" aria-label={`Phrases for question ${i + 1}`}>{q.chunks.map((chunk, n) => <button key={n} type="button" disabled={(answers[i] || []).includes(n)} onClick={() => setAnswers(prev => ({ ...prev, [i]: [...(prev[i] || []), n] }))} className="rounded-lg border border-slate-600 px-3 py-2 text-sm hover:bg-slate-800 disabled:opacity-40">{chunk}</button>)}<span aria-live="polite" className="basis-full min-h-6">{(answers[i] || []).map(n => q.chunks[n]).join(" ")}</span><button type="button" disabled={pending} onClick={() => setAnswers(prev => ({ ...prev, [i]: [] }))} className="text-xs underline">Clear order</button></div> : isBank(q) ? <div className="hidden space-y-2 sm:block"><button type="button" aria-label={`Blank for question ${i + 1}: ${quiz[4].bank[answers[i]] ?? "empty"}`} aria-pressed={bankTarget === i} onClick={() => setBankTarget(i)} className="rounded-lg border border-slate-600 px-3 py-2 aria-pressed:border-sky-400 aria-pressed:bg-sky-950">{Number.isInteger(answers[i]) ? quiz[4]?.bank?.[answers[i]] : "Choose blank"}</button>{Number.isInteger(answers[i]) && <button type="button" onClick={() => setAnswers(prev => { const next = { ...prev }; delete next[i]; return next; })} className="ml-2 text-xs underline">Clear answer</button>}</div> : <div className="grid gap-2 sm:grid-cols-2">{q.choices.map((choice, n) => <label key={n} className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-sm max-sm:min-h-12 max-sm:rounded-xl max-sm:py-3 max-sm:text-base ${answers[i] === n ? "border-sky-400 bg-sky-950" : "border-slate-700 hover:bg-slate-800 max-sm:bg-slate-800/50"}`}><input className="max-sm:h-5 max-sm:w-5 max-sm:shrink-0 max-sm:accent-sky-400" type="radio" name={`daily-test-${i}`} value={n} checked={answers[i] === n} onChange={() => setAnswers(prev => ({ ...prev, [i]: n }))} />{q.version === 2 ? `${String.fromCharCode(65 + n)}. ` : ""}{choice}</label>)}</div>}
           </fieldset>; })}</div>
           {error && <p role="alert" className="mt-3 max-sm:px-4">{error} <button type="button" onClick={() => setRetry(x => x + 1)} className="underline">Reload to sync</button></p>}
           <footer className="shrink-0 border-t border-slate-700 px-4 pt-3 pb-[calc(.75rem+env(safe-area-inset-bottom))] sm:hidden">
