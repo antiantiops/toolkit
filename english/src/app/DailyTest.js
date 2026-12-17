@@ -4,17 +4,33 @@ import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { RobotHead } from "robot-heads";
 
-async function flyWord(layer, label, from, to, signal) {
-  if (signal.aborted || !layer || !from?.width || !to?.width) return;
+function wordFrame(el) {
+  const rect = el?.getBoundingClientRect();
+  if (!rect?.width || !rect.height) return;
+  const css = getComputedStyle(el);
+  const { backgroundColor, borderTopColor, borderRightColor, borderBottomColor, borderLeftColor, borderRadius, color, fontSize, fontWeight, lineHeight, padding, borderWidth, borderStyle } = css;
+  return { rect, text: el.textContent, style: { backgroundColor, borderTopColor, borderRightColor, borderBottomColor, borderLeftColor, borderRadius, color, fontSize, fontWeight, lineHeight, padding, borderWidth, borderStyle } };
+}
+
+async function flyWord(layer, start, end, signal) {
+  if (signal.aborted || !start || !end) return;
   const token = document.createElement("span");
   token.setAttribute("aria-hidden", "true");
   token.dataset.bankFlight = "";
-  token.textContent = label;
-  token.className = "pointer-events-none absolute z-50 rounded-md border border-sky-400 bg-sky-950 px-2 py-1 text-sm text-sky-200";
+  token.textContent = start.text;
+  token.className = "pointer-events-none absolute z-50 flex items-center justify-center break-words text-center [overflow-wrap:anywhere]";
+  const { rect: from } = start, { rect: to } = end;
   const frame = layer.getBoundingClientRect();
-  Object.assign(token.style, { left: `${from.left - frame.left + layer.scrollLeft}px`, top: `${from.top - frame.top + layer.scrollTop}px`, maxWidth: `${frame.width}px` });
+  const size = rect => ({ width: `${rect.width}px`, height: `${rect.height}px` });
+  const origin = { transform: "translate(0, 0)", ...size(from), ...start.style };
+  const travel = fraction => `translate(${(to.left - from.left) * fraction}px, ${(to.top - from.top) * fraction}px)`;
+  Object.assign(token.style, origin, { left: `${from.left - frame.left - layer.clientLeft + layer.scrollLeft}px`, top: `${from.top - frame.top - layer.clientTop + layer.scrollTop}px` });
   layer.append(token);
-  const animation = token.animate([{ transform: "translate(0, 0)" }, { transform: `translate(${to.left - from.left}px, ${to.top - from.top}px)` }], { duration: 230, easing: "cubic-bezier(.22,.75,.3,1)" });
+  const animation = token.animate([
+    origin,
+    { ...origin, transform: travel(0.72), offset: 0.55 },
+    { transform: travel(1), ...size(to), ...end.style },
+  ], { duration: 230, easing: "cubic-bezier(.22,.75,.3,1)" });
   const cancel = () => { token.remove(); animation.cancel(); };
   signal.addEventListener("abort", cancel, { once: true });
   try { await animation.finished; } catch { /* Interrupted by navigation or another choice. */ }
@@ -95,23 +111,24 @@ export default function DailyTest({ open, onClose, targetLang }) {
     const layer = dialog.current;
     const inline = () => layer.querySelector(`[data-bank-slot="${i}"]`);
     const tile = index => wordBank.current?.querySelector(`[data-bank-word="${index}"]`);
-    const oldRect = inline()?.getBoundingClientRect(), newRect = tile(n)?.getBoundingClientRect();
-    const commit = () => setAnswers(prev => ({ ...prev, [i]: n }));
     const animate = !window.matchMedia("(prefers-reduced-motion: reduce)").matches && typeof layer.animate === "function";
-    flushSync(commit);
+    const outgoing = animate && previous !== undefined && wordFrame(inline());
+    const incoming = animate && n !== undefined && wordFrame(tile(n));
+    flushSync(() => setAnswers(prev => ({ ...prev, [i]: n })));
     if (n === undefined) tile(previous)?.focus({ preventScroll: true });
     else inline()?.querySelector("button")?.focus({ preventScroll: true });
     if (!animate) return;
     const controller = new AbortController(); flight.current = controller;
-    const returned = tile(previous)?.firstElementChild;
-    const hidden = [inline()?.firstElementChild, returned].filter(Boolean);
+    const returned = tile(previous), filled = n === undefined ? null : inline();
+    const returnFrame = outgoing && wordFrame(returned), fillFrame = incoming && wordFrame(filled);
+    const hidden = [fillFrame && filled, returnFrame && returned].filter(Boolean);
     const reveal = () => hidden.forEach(el => { el.style.opacity = ""; });
     controller.signal.addEventListener("abort", reveal, { once: true });
     hidden.forEach(el => { el.style.opacity = "0"; });
     try {
-      if (previous !== undefined) await flyWord(layer, words[previous], oldRect, tile(previous)?.getBoundingClientRect(), controller.signal);
+      if (returnFrame) await flyWord(layer, outgoing, returnFrame, controller.signal);
       if (!controller.signal.aborted && returned) returned.style.opacity = "";
-      if (n !== undefined) await flyWord(layer, words[n], newRect, inline()?.getBoundingClientRect(), controller.signal);
+      if (fillFrame) await flyWord(layer, incoming, fillFrame, controller.signal);
     } finally {
       if (flight.current === controller) { reveal(); flight.current = null; }
     }
@@ -170,7 +187,7 @@ export default function DailyTest({ open, onClose, targetLang }) {
               <h3 className="mb-1 px-1 text-xs font-semibold text-sky-300">Part II · Word Bank</h3>
               <div className="grid grid-cols-2 gap-2">{words.map((word, n) => {
                 const used = taken(n), placed = answers[current] === n;
-                return <button key={n} data-bank-word={n} type="button" aria-label={word} disabled={!showBank || pending || used || placed} onClick={() => chooseWord(n)} className="min-h-11 min-w-0 rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-sm font-medium break-words enabled:hover:border-sky-400 disabled:border-dashed"><span className={used || placed ? "invisible" : ""}>{word}</span></button>;
+                return <button key={n} data-bank-word={n} type="button" aria-label={word} disabled={!showBank || pending || used || placed} onClick={() => chooseWord(n)} className={`min-h-11 min-w-0 rounded-lg border border-slate-600 px-2 py-1 text-sm font-medium break-words enabled:bg-slate-800 enabled:hover:border-sky-400 disabled:border-dashed ${used || placed ? "bg-transparent" : "bg-slate-800"}`}><span className={used || placed ? "invisible" : ""}>{word}</span></button>;
               })}</div>
             </div></div>
           </section>
