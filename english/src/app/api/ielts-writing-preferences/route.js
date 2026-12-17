@@ -42,6 +42,33 @@ function file(owner) {
   );
 }
 
+function vocabPromptFile(owner) {
+  return file(owner) + '.vocab-prompt';
+}
+
+async function readVocabPrompt(owner) {
+  try {
+    return await fs.readFile(vocabPromptFile(owner), 'utf8');
+  } catch (e) {
+    if (e?.code === 'ENOENT') return null;
+    throw e;
+  }
+}
+
+async function saveVocabPrompt(owner, prompt) {
+  const target = vocabPromptFile(owner);
+  const temp = `${target}.${randomUUID()}.tmp`;
+  try {
+    await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+    await fs.writeFile(temp, prompt, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await fs.chmod(temp, 0o600);
+    await fs.rename(temp, target);
+  } catch (e) {
+    await fs.unlink(temp).catch(() => {});
+    throw e;
+  }
+}
+
 function legacyFormats(format) {
   return format.trim() ? [{ id: LEGACY_FORMAT_ID, name: LEGACY_FORMAT_NAME, text: format }] : [];
 }
@@ -214,12 +241,41 @@ export async function GET(request) {
   try {
     const existing = await readExistingPrefs(file(owner));
     const vocabularyImageId = await getSavedIeltsVocabularyId(owner);
+    const vocabPrompt = await readVocabPrompt(owner);
     if (!existing) {
-      return NextResponse.json({ ...DEFAULTS, formats: [], vocabularyImageId }, { headers });
+      return NextResponse.json({ ...DEFAULTS, formats: [], vocabPrompt: vocabPrompt ?? DEFAULTS.vocabPrompt, vocabularyImageId }, { headers });
     }
-    return NextResponse.json(toResponse(existing, Date.now(), vocabularyImageId), { headers });
+    const response = toResponse(existing, Date.now(), vocabularyImageId);
+    if (vocabPrompt !== null) response.vocabPrompt = vocabPrompt;
+    return NextResponse.json(response, { headers });
   } catch {
     return NextResponse.json({ error: 'Không đọc được tùy chọn đã lưu' }, { status: 500, headers });
+  }
+}
+
+export async function PATCH(request) {
+  const owner = cacheOwner(request);
+  if (!owner) return NextResponse.json({ error: 'Cần đăng nhập qua Kong' }, { status: 401, headers });
+  const origin = request.headers.get('origin');
+  if (origin && origin !== ORIGIN) {
+    return NextResponse.json({ error: 'Invalid origin' }, { status: 403, headers });
+  }
+
+  const body = await readBoundedJson(request);
+  if (body.error === 'too_large') {
+    return NextResponse.json({ error: 'Dữ liệu tùy chọn quá lớn' }, { status: 413, headers });
+  }
+  if (body.error || !body.data || typeof body.data !== 'object' || Array.isArray(body.data)
+      || Object.keys(body.data).length !== 1 || !Object.hasOwn(body.data, 'vocabPrompt')
+      || typeof body.data.vocabPrompt !== 'string' || body.data.vocabPrompt.length > 2000) {
+    return NextResponse.json({ error: 'Tùy chọn không hợp lệ' }, { status: 400, headers });
+  }
+
+  try {
+    await saveVocabPrompt(owner, body.data.vocabPrompt);
+    return NextResponse.json({ vocabPrompt: body.data.vocabPrompt }, { headers });
+  } catch {
+    return NextResponse.json({ error: 'Không lưu được tùy chọn. Thử lại.' }, { status: 500, headers });
   }
 }
 
@@ -271,7 +327,7 @@ export async function PUT(request) {
       format: next.format,
       band: next.band !== undefined ? next.band : (existing?.band ?? ''),
       vocabEnabled: next.vocabEnabled !== undefined ? next.vocabEnabled : (existing?.vocabEnabled ?? false),
-      vocabPrompt: next.vocabPrompt !== undefined ? next.vocabPrompt : (existing?.vocabPrompt ?? ''),
+      vocabPrompt: await readVocabPrompt(owner) ?? (next.vocabPrompt !== undefined ? next.vocabPrompt : (existing?.vocabPrompt ?? '')),
       storySavedAt,
     };
     const formats = next.formats !== undefined ? next.formats : existing?.formats;

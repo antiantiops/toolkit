@@ -170,6 +170,8 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
   const [savedVocabImageId, setSavedVocabImageId] = useState(null);
   const [removeSavedVocabImage, setRemoveSavedVocabImage] = useState(false);
   const [vocabPrompt, setVocabPrompt] = useState("");
+  const [promptStatus, setPromptStatus] = useState(null);
+  const promptWrite = useRef({ pending: null, timer: null, active: false, edited: false, mounted: false });
   const [vocabError, setVocabError] = useState(null);
   const [band, setBand] = useState("");
   const [storyEnabled, setStoryEnabled] = useState(false);
@@ -218,13 +220,15 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
           ? data.vocabularyImageId
           : null;
       setSavedVocabImageId(loadedVocabId);
+      if (!promptWrite.current.edited) {
+        setVocabPrompt(typeof data.vocabPrompt === "string" ? data.vocabPrompt.slice(0, VOCAB_PROMPT_MAX_LEN) : "");
+      }
       if (!prefsDirtyRef.current) {
         const matched = loadedFormat ? loadedPresets.find((item) => item.text === loadedFormat) : null;
         const loadedBand =
           typeof data.band === "string" && BAND_OPTIONS.includes(data.band) ? data.band : "";
         setBand(loadedBand);
         setVocabEnabled(Boolean(data.vocabEnabled));
-        setVocabPrompt(typeof data.vocabPrompt === "string" ? data.vocabPrompt.slice(0, VOCAB_PROMPT_MAX_LEN) : "");
         setRemoveSavedVocabImage(false);
         setStoryEnabled(Boolean(data.storyEnabled));
         setStory(typeof data.story === "string" ? data.story.slice(0, STORY_MAX_LEN) : "");
@@ -250,9 +254,46 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
     }
   };
 
+  const saveVocabPrompt = async () => {
+    const write = promptWrite.current;
+    clearTimeout(write.timer);
+    write.timer = null;
+    if (write.active || write.pending === null || !write.mounted) return;
+    const prompt = write.pending;
+    write.pending = null;
+    write.active = true;
+    setPromptStatus("saving");
+    try {
+      const res = await fetch("/api/ielts-writing-preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ vocabPrompt: prompt }),
+        keepalive: true,
+      });
+      if (!res.ok || (await res.json()).vocabPrompt !== prompt) throw new Error("Prompt save failed");
+      if (write.mounted && write.pending === null) setPromptStatus("saved");
+    } catch {
+      if (write.mounted && write.pending === null) {
+        write.pending = prompt;
+        setPromptStatus("failed");
+        return;
+      }
+    } finally {
+      write.active = false;
+    }
+    if (write.pending !== null && write.timer === null && write.mounted) void saveVocabPrompt();
+  };
+
   useEffect(() => {
+    const write = promptWrite.current;
+    write.mounted = true;
+    window.addEventListener("pagehide", saveVocabPrompt);
     loadPreferences();
     return () => {
+      void saveVocabPrompt();
+      write.mounted = false;
+      clearTimeout(write.timer);
+      window.removeEventListener("pagehide", saveVocabPrompt);
       prefsSeqRef.current += 1;
       prefsAbortRef.current?.abort();
       prefsAbortRef.current = null;
@@ -545,7 +586,6 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
       formats: nextFormats,
       band: BAND_OPTIONS.includes(band) ? band : "",
       vocabEnabled: Boolean(vocabEnabled),
-      vocabPrompt: vocabPrompt.slice(0, VOCAB_PROMPT_MAX_LEN),
     };
     const replacingVocabFile = vocabEnabled ? vocabFile : null;
     const shouldClearSavedVocab = Boolean(
@@ -619,9 +659,6 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
             typeof data.band === "string" && BAND_OPTIONS.includes(data.band) ? data.band : payload.band;
           setBand(persistedBand);
           setVocabEnabled(Boolean(data.vocabEnabled));
-          setVocabPrompt(
-            typeof data.vocabPrompt === "string" ? data.vocabPrompt.slice(0, VOCAB_PROMPT_MAX_LEN) : payload.vocabPrompt
-          );
           setStoryEnabled(Boolean(data.storyEnabled));
           setStory(typeof data.story === "string" ? data.story.slice(0, STORY_MAX_LEN) : payload.story);
           setFormatEnabled(Boolean(data.formatEnabled));
@@ -1370,10 +1407,18 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                         rows={3}
                         maxLength={VOCAB_PROMPT_MAX_LEN}
                         value={vocabPrompt}
+                        readOnly={!prefsLoaded}
+                        onBlur={saveVocabPrompt}
                         onChange={(e) => {
                           invalidateResult();
-                          setVocabPrompt(e.target.value.slice(0, VOCAB_PROMPT_MAX_LEN));
-                          markPrefsEdited();
+                          const prompt = e.target.value.slice(0, VOCAB_PROMPT_MAX_LEN);
+                          setVocabPrompt(prompt);
+                          const write = promptWrite.current;
+                          write.edited = true;
+                          write.pending = prompt;
+                          setPromptStatus("saving");
+                          clearTimeout(write.timer);
+                          write.timer = setTimeout(saveVocabPrompt, 450);
                         }}
                         placeholder={vtext(
                           "Ví dụ: ưu tiên collocation cho thân bài, bỏ qua từ không liên quan đề...",
@@ -1381,6 +1426,16 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                         )}
                         className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
                       />
+                      <p role="status" className="mt-1 text-xs text-slate-400">
+                        {promptStatus === "saving" && vtext("Đang tự lưu…", "Saving…")}
+                        {promptStatus === "saved" && vtext("Đã tự lưu hướng dẫn.", "Guidance saved.")}
+                        {promptStatus === "failed" && vtext("Chưa lưu được hướng dẫn.", "Could not save guidance.")}
+                      </p>
+                      {promptStatus === "failed" && (
+                        <button type="button" onClick={saveVocabPrompt} className="min-h-11 text-xs underline">
+                          {vtext("Thử lưu lại", "Retry saving")}
+                        </button>
+                      )}
                     </div>
                   </div>
                 )}
