@@ -43,7 +43,7 @@ function file(owner) {
 }
 
 function sidecarFile(owner, suffix) {
-  if (suffix !== '.vocab-prompt' && suffix !== '.band') throw new Error('Invalid sidecar');
+  if (suffix !== '.vocab-prompt' && suffix !== '.band' && suffix !== '.story') throw new Error('Invalid sidecar');
   return file(owner) + suffix;
 }
 
@@ -68,6 +68,18 @@ async function saveSidecar(owner, suffix, value) {
     await fs.unlink(temp).catch(() => {});
     throw e;
   }
+}
+
+async function readStory(owner, existing) {
+  const raw = await readSidecar(owner, '.story');
+  if (raw === null) return existing;
+  const data = JSON.parse(raw);
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.storyEnabled !== 'boolean' ||
+      typeof data.story !== 'string' || data.story.length > 3000 ||
+      !(data.storySavedAt === null || (typeof data.storySavedAt === 'number' && Number.isFinite(data.storySavedAt) && data.storySavedAt >= 0))) {
+    throw new Error('Invalid story preferences');
+  }
+  return { ...(existing ?? DEFAULTS), storyEnabled: data.storyEnabled, story: data.story, storySavedAt: data.storySavedAt };
 }
 
 function legacyFormats(format) {
@@ -136,7 +148,10 @@ function parseBase(data) {
 }
 
 function parseInput(data) {
-  const base = parseBase(data);
+  const hasStoryEnabled = data && Object.hasOwn(data, 'storyEnabled');
+  const hasStory = data && Object.hasOwn(data, 'story');
+  if (hasStoryEnabled !== hasStory) return null;
+  const base = parseBase(hasStory ? data : { ...data, storyEnabled: false, story: '' });
   if (!base) return null;
   if (data.vocabularyImageId !== undefined) {
     if (
@@ -241,13 +256,15 @@ export async function GET(request) {
   if (!owner) return NextResponse.json({ error: 'Cần đăng nhập qua Kong' }, { status: 401, headers });
   try {
     const existing = await readExistingPrefs(file(owner));
+    const story = await readStory(owner, existing);
     const vocabularyImageId = await getSavedIeltsVocabularyId(owner);
     const vocabPrompt = await readSidecar(owner, '.vocab-prompt');
     const band = await readSidecar(owner, '.band');
     if (!existing) {
-      return NextResponse.json({ ...DEFAULTS, formats: [], band: band ?? DEFAULTS.band, vocabPrompt: vocabPrompt ?? DEFAULTS.vocabPrompt, vocabularyImageId }, { headers });
+      return NextResponse.json({ ...DEFAULTS, ...(story ? toResponse(story, Date.now(), vocabularyImageId) : {}), formats: [], band: band ?? DEFAULTS.band, vocabPrompt: vocabPrompt ?? DEFAULTS.vocabPrompt, vocabularyImageId }, { headers });
     }
     const response = toResponse(existing, Date.now(), vocabularyImageId);
+    if (story) Object.assign(response, toResponse(story, Date.now(), vocabularyImageId));
     if (vocabPrompt !== null) response.vocabPrompt = vocabPrompt;
     if (band !== null) response.band = band;
     return NextResponse.json(response, { headers });
@@ -268,14 +285,30 @@ export async function PATCH(request) {
   if (body.error === 'too_large') {
     return NextResponse.json({ error: 'Dữ liệu tùy chọn quá lớn' }, { status: 413, headers });
   }
+  const p = body.data?.storyPreference;
+  const isStory = body.data && typeof body.data === 'object' && !Array.isArray(body.data) && Object.keys(body.data).length === 1 &&
+    p && typeof p === 'object' && !Array.isArray(p) && Object.keys(p).length === 2 &&
+    typeof p.storyEnabled === 'boolean' && typeof p.story === 'string' && p.story.length <= 3000;
   if (body.error || !body.data || typeof body.data !== 'object' || Array.isArray(body.data)
-      || Object.keys(body.data).length !== 1 ||
+      || Object.keys(body.data).length !== 1 || (!isStory &&
       !(Object.hasOwn(body.data, 'vocabPrompt') && typeof body.data.vocabPrompt === 'string' && body.data.vocabPrompt.length <= 2000) &&
-      !(Object.hasOwn(body.data, 'band') && typeof body.data.band === 'string' && BAND_RE.test(body.data.band))) {
+      !(Object.hasOwn(body.data, 'band') && typeof body.data.band === 'string' && BAND_RE.test(body.data.band)))) {
     return NextResponse.json({ error: 'Tùy chọn không hợp lệ' }, { status: 400, headers });
   }
 
   try {
+    if (isStory) {
+      const now = Date.now();
+      const previous = await readStory(owner, await readExistingPrefs(file(owner)));
+      const p = body.data.storyPreference;
+      const expired = previous ? isStoryExpired(previous.story, previous.storySavedAt, now) : false;
+      const unchanged = !!previous && p.story === previous.story;
+      const story = unchanged && expired && previous.story ? '' : p.story;
+      const storyEnabled = unchanged && expired && previous.story ? false : p.storyEnabled;
+      const storySavedAt = unchanged && expired && previous.story ? null : !story ? null : unchanged ? previous.storySavedAt : now;
+      await saveSidecar(owner, '.story', JSON.stringify({ storyEnabled, story, storySavedAt }));
+      return NextResponse.json({ storyPreference: { storyEnabled, story } }, { headers });
+    }
     if (Object.hasOwn(body.data, 'band')) {
       await saveSidecar(owner, '.band', body.data.band);
       return NextResponse.json({ band: body.data.band }, { headers });
@@ -305,7 +338,8 @@ export async function PUT(request) {
   const target = file(owner);
   const temp = `${target}.${randomUUID()}.tmp`;
   try {
-    const existing = await readExistingPrefs(target);
+    const legacy = await readExistingPrefs(target);
+    const existing = legacy;
     const now = Date.now();
     const prevStory = existing?.story ?? '';
     const prevStorySavedAt = existing?.storySavedAt ?? null;
@@ -326,6 +360,12 @@ export async function PUT(request) {
       }
     } else {
       storySavedAt = now;
+    }
+    const storySidecar = await readSidecar(owner, '.story');
+    if (storySidecar !== null || body.data.story === undefined) {
+      story = legacy?.story ?? '';
+      storyEnabled = legacy?.storyEnabled ?? false;
+      storySavedAt = legacy?.storySavedAt ?? null;
     }
 
     const toStore = {
@@ -358,7 +398,8 @@ export async function PUT(request) {
     }
 
     const vocabularyImageId = await getSavedIeltsVocabularyId(owner);
-    return NextResponse.json(toResponse(toStore, now, vocabularyImageId), { headers });
+    const responseStory = await readStory(owner, toStore);
+    return NextResponse.json(toResponse(responseStory, now, vocabularyImageId), { headers });
   } catch {
     await fs.unlink(temp).catch(() => {});
     return NextResponse.json({ error: 'Không lưu được tùy chọn. Thử lại.' }, { status: 500, headers });

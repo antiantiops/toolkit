@@ -178,6 +178,8 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
   const [band, setBand] = useState("");
   const [storyEnabled, setStoryEnabled] = useState(false);
   const [story, setStory] = useState("");
+  const [storyStatus, setStoryStatus] = useState(null);
+  const storyWrite = useRef({ pending: null, timer: null, active: false, edited: false, mounted: false });
   const [formatEnabled, setFormatEnabled] = useState(false);
   const [format, setFormat] = useState("");
   const [formatPresets, setFormatPresets] = useState([]);
@@ -228,12 +230,14 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
       if (!bandWrite.current.edited) {
         setBand(typeof data.band === "string" && BAND_OPTIONS.includes(data.band) ? data.band : "");
       }
+      if (!storyWrite.current.edited) {
+        setStoryEnabled(Boolean(data.storyEnabled));
+        setStory(typeof data.story === "string" ? data.story.slice(0, STORY_MAX_LEN) : "");
+      }
       if (!prefsDirtyRef.current) {
         const matched = loadedFormat ? loadedPresets.find((item) => item.text === loadedFormat) : null;
         setVocabEnabled(Boolean(data.vocabEnabled));
         setRemoveSavedVocabImage(false);
-        setStoryEnabled(Boolean(data.storyEnabled));
-        setStory(typeof data.story === "string" ? data.story.slice(0, STORY_MAX_LEN) : "");
         setFormatEnabled(Boolean(data.formatEnabled));
         if (matched) {
           setSelectedFormatId(matched.id);
@@ -289,18 +293,87 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
 
   const saveVocabPrompt = () => void save("vocabPrompt");
 
+  const saveStory = async () => {
+    const write = storyWrite.current;
+    clearTimeout(write.timer);
+    write.timer = null;
+    if (write.active || write.pending === null || !write.mounted) return;
+    const value = write.pending;
+    write.pending = null;
+    write.active = true;
+    setStoryStatus("saving");
+    try {
+      const res = await fetch("/api/ielts-writing-preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ storyPreference: value }),
+        keepalive: true,
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.storyPreference || typeof data.storyPreference.storyEnabled !== "boolean" || typeof data.storyPreference.story !== "string") throw new Error("Preference save failed");
+      if (write.mounted && write.pending === null) {
+        setStoryEnabled(data.storyPreference.storyEnabled);
+        setStory(data.storyPreference.story.slice(0, STORY_MAX_LEN));
+        setStoryStatus("saved");
+      }
+    } catch {
+      if (write.mounted && write.pending === null) {
+        write.pending = value;
+        setStoryStatus("failed");
+        return;
+      }
+    } finally {
+      write.active = false;
+    }
+    if (write.pending !== null && write.timer === null) {
+      if (write.mounted) void saveStory();
+      else void saveStoryFinal(write);
+    }
+  };
+  const saveStoryFinal = async (write) => {
+    if (write.active || write.pending === null) return;
+    const value = write.pending;
+    write.pending = null;
+    write.active = true;
+    try {
+      await fetch("/api/ielts-writing-preferences", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ storyPreference: value }), keepalive: true });
+    } catch {}
+    write.active = false;
+  };
+  const flushStory = () => {
+    const write = storyWrite.current;
+    clearTimeout(write.timer);
+    write.timer = null;
+    if (write.pending !== null && !write.active) {
+      if (write.mounted) void saveStory();
+      else void saveStoryFinal(write);
+    }
+  };
+  const queueStory = (next) => {
+    const write = storyWrite.current;
+    write.edited = true;
+    write.pending = next;
+    setStoryStatus("saving");
+    void saveStory();
+  };
+
   useEffect(() => {
     const write = promptWrite.current;
     write.mounted = true;
     bandWrite.current.mounted = true;
+    storyWrite.current.mounted = true;
     window.addEventListener("pagehide", saveVocabPrompt);
+    window.addEventListener("pagehide", flushStory);
     loadPreferences();
     return () => {
       void saveVocabPrompt();
       write.mounted = false;
       bandWrite.current.mounted = false;
+      flushStory();
+      storyWrite.current.mounted = false;
       clearTimeout(write.timer);
       window.removeEventListener("pagehide", saveVocabPrompt);
+      window.removeEventListener("pagehide", flushStory);
       prefsSeqRef.current += 1;
       prefsAbortRef.current?.abort();
       prefsAbortRef.current = null;
@@ -586,8 +659,6 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
     }
 
     const payload = {
-      storyEnabled: Boolean(storyEnabled),
-      story: story.slice(0, STORY_MAX_LEN),
       formatEnabled: Boolean(formatEnabled),
       format: nextSavedFormat.slice(0, FORMAT_MAX_LEN),
       formats: nextFormats,
@@ -662,8 +733,6 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
         setRemoveSavedVocabImage(false);
         if (data && typeof data === "object") {
           setVocabEnabled(Boolean(data.vocabEnabled));
-          setStoryEnabled(Boolean(data.storyEnabled));
-          setStory(typeof data.story === "string" ? data.story.slice(0, STORY_MAX_LEN) : payload.story);
           setFormatEnabled(Boolean(data.formatEnabled));
         }
       }
@@ -1484,67 +1553,24 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
           </div>
 
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-3">
-                  <span id={storyLabelId} className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
-                    {ptext("Your story")}
-                  </span>
-                  <div role="group" aria-labelledby={storyLabelId} className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5">
-                    <button
-                      type="button"
-                      aria-pressed={!storyEnabled}
-                      onClick={() => {
-                        markPrefsEdited();
-                        setStoryEnabled(false);
-                      }}
-                      className={`min-h-8 rounded-md px-3 text-xs font-medium transition-colors ${
-                        !storyEnabled ? "bg-slate-700 text-white" : "text-slate-300 hover:text-white"
-                      }`}
-                    >
-                      {ptext("No")}
-                    </button>
-                    <button
-                      type="button"
-                      aria-pressed={storyEnabled}
-                      onClick={() => {
-                        markPrefsEdited();
-                        setStoryEnabled(true);
-                      }}
-                      className={`min-h-8 rounded-md px-3 text-xs font-medium transition-colors ${
-                        storyEnabled ? "bg-emerald-600 text-white" : "text-slate-300 hover:text-white"
-                      }`}
-                    >
-                      {ptext("Yes")}
-                    </button>
-                  </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-3">
+                <span id={storyLabelId} className="text-xs font-semibold uppercase tracking-wider text-emerald-300">{ptext("Your story")}</span>
+                <div role="group" aria-labelledby={storyLabelId} className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5">
+                  <button type="button" disabled={!prefsLoaded} aria-pressed={!storyEnabled} onClick={() => { if (storyEnabled) { setStoryEnabled(false); queueStory({ storyEnabled: false, story }); } }} className={`min-h-8 rounded-md px-3 text-xs font-medium transition-colors ${!storyEnabled ? "bg-slate-700 text-white" : "text-slate-300 hover:text-white"}`}>{ptext("No")}</button>
+                  <button type="button" disabled={!prefsLoaded} aria-pressed={storyEnabled} onClick={() => { if (!storyEnabled) { setStoryEnabled(true); queueStory({ storyEnabled: true, story }); } }} className={`min-h-8 rounded-md px-3 text-xs font-medium transition-colors ${storyEnabled ? "bg-emerald-600 text-white" : "text-slate-300 hover:text-white"}`}>{ptext("Yes")}</button>
                 </div>
-                {storyEnabled && (
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label htmlFor={storyId} className="text-xs font-medium text-slate-300">
-                        {ptext("Your story")}
-                      </label>
-                      <span className="text-xs text-slate-400">
-                        {story.length}/{STORY_MAX_LEN}
-                      </span>
-                    </div>
-                    <textarea
-                      id={storyId}
-                      rows={4}
-                      maxLength={STORY_MAX_LEN}
-                      value={story}
-                      onChange={(e) => {
-                        markPrefsEdited();
-                        setStory(e.target.value.slice(0, STORY_MAX_LEN));
-                      }}
-                      placeholder={ptext("Background, experience, or personal context to personalize examples...")}
-                      className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none"
-                    />
-                  </div>
-                )}
               </div>
-
+              {storyEnabled && <div>
+                <div className="flex items-center justify-between mb-1"><label htmlFor={storyId} className="text-xs font-medium text-slate-300">{ptext("Your story")}</label><span className="text-xs text-slate-400">{story.length}/{STORY_MAX_LEN}</span></div>
+              <textarea id={storyId} rows={4} maxLength={STORY_MAX_LEN} value={story} disabled={!prefsLoaded} onBlur={saveStory} onChange={(e) => { const next = e.target.value.slice(0, STORY_MAX_LEN); setStory(next); const write = storyWrite.current; write.edited = true; write.pending = { storyEnabled, story: next }; setStoryStatus("saving"); clearTimeout(write.timer); write.timer = setTimeout(saveStory, 450); }} placeholder={ptext("Background, experience, or personal context to personalize examples...")} className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-emerald-500 focus:outline-none" />
+              </div>}
+              <p role="status" aria-live="polite" className="text-xs text-slate-400">{storyStatus === "saving" && ptext("Saving…")}{storyStatus === "saved" && ptext("Saved.")}{storyStatus === "failed" && ptext("Could not save story.")}</p>
+              {storyStatus === "failed" && <button type="button" onClick={() => void saveStory()} className="min-h-11 text-xs underline">{ptext("Retry saving")}</button>}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 space-y-4">
+            <div>
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-3">
                   <span id={formatLabelId} className="text-xs font-semibold uppercase tracking-wider text-emerald-300">
