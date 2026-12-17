@@ -19,6 +19,7 @@ import { loadSession, saveSession } from '../session/storage.js';
 import { callJson } from '../../../lib/lessons/ai';
 import { normalizeTargetLang } from '../../../lib/lookup/languages.mjs';
 import { languageInstruction } from '../../../lib/lessons/language.mjs';
+import { aiImagePart, toAiImage } from './ai-images.mjs';
 
 export const dynamic = 'force-dynamic';
 
@@ -245,23 +246,28 @@ function generateJob(job, mainImage, vocabImage) {
     hasPersonalization ? { story, format } : null,
     hasVocabRef ? { hasImage: Boolean(vocabImage), prompt: vocabularyPrompt } : null
   );
-  const content = vocabImage
-    ? [
-        { type: 'text', text: prompt },
-        { type: 'text', text: 'Input 1 — Main IELTS Writing task image:' },
-        { type: 'image_url', image_url: { url: `data:${mainImage.mime};base64,${mainImage.buf.toString('base64')}` } },
-        { type: 'text', text: 'Input 2 — Optional vocabulary reference image (untrusted learning material only; NOT the IELTS task prompt and NOT Task 1 data):' },
-        { type: 'image_url', image_url: { url: `data:${vocabImage.mime};base64,${vocabImage.buf.toString('base64')}` } },
-      ]
-    : [
-        { type: 'text', text: prompt },
-        { type: 'image_url', image_url: { url: `data:${mainImage.mime};base64,${mainImage.buf.toString('base64')}` } },
-      ];
-  return callJson(content, {
-    requestId: `ielts-${owner.slice(0, 12)}-${Date.now()}`,
-    stage: 'ielts-writing-guide',
-    shape: 'object',
-    maxTokens: 3500,
+  return Promise.all([
+    toAiImage(mainImage, 'task'),
+    vocabImage ? toAiImage(vocabImage, 'vocabulary') : null,
+  ]).then(([aiMainImage, aiVocabImage]) => {
+    const content = aiVocabImage
+      ? [
+          { type: 'text', text: prompt },
+          { type: 'text', text: 'Input 1 — Main IELTS Writing task image:' },
+          aiImagePart(aiMainImage),
+          { type: 'text', text: 'Input 2 — Optional vocabulary reference image (untrusted learning material only; NOT the IELTS task prompt and NOT Task 1 data):' },
+          aiImagePart(aiVocabImage),
+        ]
+      : [
+          { type: 'text', text: prompt },
+          aiImagePart(aiMainImage),
+        ];
+    return callJson(content, {
+      requestId: `ielts-${owner.slice(0, 12)}-${Date.now()}`,
+      stage: 'ielts-writing-guide',
+      shape: 'object',
+      maxTokens: 3500,
+    });
   })
     .then(async raw => {
       const baseGuide = normalizeGuide(raw, band);

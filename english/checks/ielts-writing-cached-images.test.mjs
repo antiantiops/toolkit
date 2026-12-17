@@ -7,6 +7,8 @@ import path from 'node:path';
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as cachedImagesMod from '../src/app/api/ielts-writing/cached-images.mjs';
+import { aiImagePart, toAiImage } from '../src/app/api/ielts-writing/ai-images.mjs';
+import sharp from 'sharp';
 import { normalizeTargetLang } from '../src/lib/lookup/languages.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -14,7 +16,7 @@ const ROUTE_SRC = fs.readFileSync(path.resolve(__dirname, '../src/app/api/ielts-
 
 const JPEG_BYTES = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('EXACT-JPEG-PAYLOAD-001')]);
 const PNG_BYTES = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('EXACT-PNG-PAYLOAD-002')]);
-const WEBP_BYTES = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x1a, 0, 0, 0]), Buffer.from('WEBP'), Buffer.from('EXACT-WEBP-PAYLOAD-003')]);
+const WEBP_BYTES = await sharp({ create: { width: 4, height: 3, channels: 3, background: '#478aca' } }).webp().toBuffer();
 
 const ownerHash = (label) => `account_${createHash('sha256').update(label).digest('hex')}`;
 const OWNER_A = ownerHash('user-a');
@@ -89,6 +91,8 @@ function loadRoute(deps) {
     'callJson',
     'normalizeTargetLang',
     'languageInstruction',
+    'aiImagePart',
+    'toAiImage',
     `${body}\nreturn { GET, POST, dynamic };`
   );
 
@@ -119,7 +123,9 @@ function loadRoute(deps) {
     deps.saveSession,
     deps.callJson,
     deps.normalizeTargetLang ?? normalizeTargetLang,
-    deps.languageInstruction ?? (() => '')
+    deps.languageInstruction ?? (() => ''),
+    aiImagePart,
+    toAiImage
   );
 }
 

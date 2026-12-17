@@ -1,4 +1,5 @@
 import * as imageCache from '../src/app/api/ielts-writing/cached-images.mjs';
+import { aiImagePart, toAiImage } from '../src/app/api/ielts-writing/ai-images.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -37,6 +38,8 @@ function loadRoute(deps) {
     'resolveCachedImageEntry',
     'stripInternalGuideFields',
     'writeCachedImageSnapshot',
+    'aiImagePart',
+    'toAiImage',
     `${body}\nreturn { GET, POST, dynamic };`
   );
   const NextResponse = {
@@ -63,6 +66,8 @@ function loadRoute(deps) {
     imageCache.resolveCachedImageEntry,
     imageCache.stripInternalGuideFields,
     async () => null,
+    aiImagePart,
+    toAiImage,
   );
 }
 
