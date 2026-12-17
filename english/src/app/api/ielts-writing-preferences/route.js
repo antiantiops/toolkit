@@ -42,25 +42,26 @@ function file(owner) {
   );
 }
 
-function vocabPromptFile(owner) {
-  return file(owner) + '.vocab-prompt';
+function sidecarFile(owner, suffix) {
+  if (suffix !== '.vocab-prompt' && suffix !== '.band') throw new Error('Invalid sidecar');
+  return file(owner) + suffix;
 }
 
-async function readVocabPrompt(owner) {
+async function readSidecar(owner, suffix) {
   try {
-    return await fs.readFile(vocabPromptFile(owner), 'utf8');
+    return await fs.readFile(sidecarFile(owner, suffix), 'utf8');
   } catch (e) {
     if (e?.code === 'ENOENT') return null;
     throw e;
   }
 }
 
-async function saveVocabPrompt(owner, prompt) {
-  const target = vocabPromptFile(owner);
+async function saveSidecar(owner, suffix, value) {
+  const target = sidecarFile(owner, suffix);
   const temp = `${target}.${randomUUID()}.tmp`;
   try {
     await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-    await fs.writeFile(temp, prompt, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+    await fs.writeFile(temp, value, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
     await fs.chmod(temp, 0o600);
     await fs.rename(temp, target);
   } catch (e) {
@@ -241,12 +242,14 @@ export async function GET(request) {
   try {
     const existing = await readExistingPrefs(file(owner));
     const vocabularyImageId = await getSavedIeltsVocabularyId(owner);
-    const vocabPrompt = await readVocabPrompt(owner);
+    const vocabPrompt = await readSidecar(owner, '.vocab-prompt');
+    const band = await readSidecar(owner, '.band');
     if (!existing) {
-      return NextResponse.json({ ...DEFAULTS, formats: [], vocabPrompt: vocabPrompt ?? DEFAULTS.vocabPrompt, vocabularyImageId }, { headers });
+      return NextResponse.json({ ...DEFAULTS, formats: [], band: band ?? DEFAULTS.band, vocabPrompt: vocabPrompt ?? DEFAULTS.vocabPrompt, vocabularyImageId }, { headers });
     }
     const response = toResponse(existing, Date.now(), vocabularyImageId);
     if (vocabPrompt !== null) response.vocabPrompt = vocabPrompt;
+    if (band !== null) response.band = band;
     return NextResponse.json(response, { headers });
   } catch {
     return NextResponse.json({ error: 'Không đọc được tùy chọn đã lưu' }, { status: 500, headers });
@@ -266,13 +269,18 @@ export async function PATCH(request) {
     return NextResponse.json({ error: 'Dữ liệu tùy chọn quá lớn' }, { status: 413, headers });
   }
   if (body.error || !body.data || typeof body.data !== 'object' || Array.isArray(body.data)
-      || Object.keys(body.data).length !== 1 || !Object.hasOwn(body.data, 'vocabPrompt')
-      || typeof body.data.vocabPrompt !== 'string' || body.data.vocabPrompt.length > 2000) {
+      || Object.keys(body.data).length !== 1 ||
+      !(Object.hasOwn(body.data, 'vocabPrompt') && typeof body.data.vocabPrompt === 'string' && body.data.vocabPrompt.length <= 2000) &&
+      !(Object.hasOwn(body.data, 'band') && typeof body.data.band === 'string' && BAND_RE.test(body.data.band))) {
     return NextResponse.json({ error: 'Tùy chọn không hợp lệ' }, { status: 400, headers });
   }
 
   try {
-    await saveVocabPrompt(owner, body.data.vocabPrompt);
+    if (Object.hasOwn(body.data, 'band')) {
+      await saveSidecar(owner, '.band', body.data.band);
+      return NextResponse.json({ band: body.data.band }, { headers });
+    }
+    await saveSidecar(owner, '.vocab-prompt', body.data.vocabPrompt);
     return NextResponse.json({ vocabPrompt: body.data.vocabPrompt }, { headers });
   } catch {
     return NextResponse.json({ error: 'Không lưu được tùy chọn. Thử lại.' }, { status: 500, headers });
@@ -325,9 +333,9 @@ export async function PUT(request) {
       story,
       formatEnabled: next.formatEnabled,
       format: next.format,
-      band: next.band !== undefined ? next.band : (existing?.band ?? ''),
+      band: await readSidecar(owner, '.band') ?? (next.band !== undefined ? next.band : (existing?.band ?? '')),
       vocabEnabled: next.vocabEnabled !== undefined ? next.vocabEnabled : (existing?.vocabEnabled ?? false),
-      vocabPrompt: await readVocabPrompt(owner) ?? (next.vocabPrompt !== undefined ? next.vocabPrompt : (existing?.vocabPrompt ?? '')),
+      vocabPrompt: await readSidecar(owner, '.vocab-prompt') ?? (next.vocabPrompt !== undefined ? next.vocabPrompt : (existing?.vocabPrompt ?? '')),
       storySavedAt,
     };
     const formats = next.formats !== undefined ? next.formats : existing?.formats;

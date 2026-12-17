@@ -28,12 +28,35 @@ try {
   assert.equal(response.status, 200, `initial PUT: ${response.status} ${(await response.clone().text()).slice(0, 300)}`);
   const stored = await json(response);
   assert.equal(stored.vocabPrompt, 'legacy');
+  assert.equal(stored.band, '7', 'legacy Band restored');
 
   response = await request('GET');
   assert.equal(response.status, 200);
-  assert.equal((await json(response)).vocabPrompt, 'legacy', 'GET returns legacy prompt');
+  const legacyPrefs = await json(response);
+  assert.equal(legacyPrefs.vocabPrompt, 'legacy', 'GET returns legacy prompt');
+  assert.equal(legacyPrefs.band, '7', 'GET restores legacy Band');
 
-  const expectedPrefs = { ...stored };
+  const withoutBand = ({ band, ...prefs }) => prefs;
+  const prefsBeforeBandPatch = withoutBand(legacyPrefs);
+  response = await request('PATCH', { band: '7.5' });
+  assert.equal(response.status, 200, `Band PATCH: ${response.status}`);
+  assert.equal((await json(response)).band, '7.5', 'Band-only PATCH saves 7.5');
+  response = await request('GET');
+  assert.equal(response.status, 200);
+  let actualPrefs = await json(response);
+  assert.equal(actualPrefs.band, '7.5', 'GET preserves saved Band');
+  assert.deepEqual(withoutBand(actualPrefs), prefsBeforeBandPatch, 'Band PATCH preserves all other preferences');
+
+  response = await request('PATCH', { band: '' });
+  assert.equal(response.status, 200, `empty Band PATCH: ${response.status}`);
+  assert.equal((await json(response)).band, '', 'Band-only PATCH saves explicit empty');
+  response = await request('GET');
+  assert.equal(response.status, 200);
+  actualPrefs = await json(response);
+  assert.equal(actualPrefs.band, '', 'GET preserves explicit empty Band');
+  assert.deepEqual(withoutBand(actualPrefs), prefsBeforeBandPatch, 'empty Band PATCH preserves all other preferences');
+
+  const expectedPrefs = actualPrefs;
   for (const prompt of ['  vocab\n  prompt — café 🧪  ', '']) {
     response = await request('PATCH', { vocabPrompt: prompt });
     assert.equal(response.status, 200, `PATCH: ${response.status}`);
@@ -57,11 +80,23 @@ try {
   response = await request('PUT', { ...initial, band: '8', vocabPrompt: 'stale overwrite' });
   assert.equal(response.status, 200, 'stale PUT succeeds');
   response = await request('GET');
-  assert.equal((await json(response)).vocabPrompt, '', 'stale PUT cannot overwrite separately saved prompt');
+  const stalePutPrefs = await json(response);
+  assert.equal(stalePutPrefs.vocabPrompt, '', 'stale PUT cannot overwrite separately saved prompt');
+  assert.equal(stalePutPrefs.band, '', 'stale PUT cannot overwrite separately saved empty Band');
 
-  for (const invalid of [{ vocabPrompt: 'ok', extra: true }, { vocabPrompt: 'x'.repeat(2001) }]) {
+  response = await request('PATCH', { band: '6.5' }, account(other));
+  assert.equal(response.status, 200, 'separate account saves own Band');
+  response = await request('GET', undefined, account(other));
+  assert.equal(response.status, 200);
+  assert.equal((await json(response)).band, '6.5', 'separate account reads own Band');
+  assert.equal((await json(await request('GET'))).band, '', 'separate account cannot change main Band');
+
+  for (const invalid of [
+    { band: 7.5 }, { band: null }, { band: 'bad' }, { band: '7.5', vocabPrompt: 'mixed' },
+    { vocabPrompt: 'ok', extra: true }, { vocabPrompt: 'x'.repeat(2001) },
+  ]) {
     response = await request('PATCH', invalid);
-    assert.equal(response.status, 400, 'PATCH rejects invalid prompt payload');
+    assert.equal(response.status, 400, 'PATCH rejects invalid autosave payload');
   }
   response = await request('PATCH', { vocabPrompt: 'wrong origin' }, { ...account(sub), origin: 'https://attacker.invalid' });
   assert.equal(response.status, 403, 'wrong Origin rejected');

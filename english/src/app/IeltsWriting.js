@@ -172,6 +172,8 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
   const [vocabPrompt, setVocabPrompt] = useState("");
   const [promptStatus, setPromptStatus] = useState(null);
   const promptWrite = useRef({ pending: null, timer: null, active: false, edited: false, mounted: false });
+  const [bandStatus, setBandStatus] = useState(null);
+  const bandWrite = useRef({ pending: null, timer: null, active: false, edited: false, mounted: false });
   const [vocabError, setVocabError] = useState(null);
   const [band, setBand] = useState("");
   const [storyEnabled, setStoryEnabled] = useState(false);
@@ -223,11 +225,11 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
       if (!promptWrite.current.edited) {
         setVocabPrompt(typeof data.vocabPrompt === "string" ? data.vocabPrompt.slice(0, VOCAB_PROMPT_MAX_LEN) : "");
       }
+      if (!bandWrite.current.edited) {
+        setBand(typeof data.band === "string" && BAND_OPTIONS.includes(data.band) ? data.band : "");
+      }
       if (!prefsDirtyRef.current) {
         const matched = loadedFormat ? loadedPresets.find((item) => item.text === loadedFormat) : null;
-        const loadedBand =
-          typeof data.band === "string" && BAND_OPTIONS.includes(data.band) ? data.band : "";
-        setBand(loadedBand);
         setVocabEnabled(Boolean(data.vocabEnabled));
         setRemoveSavedVocabImage(false);
         setStoryEnabled(Boolean(data.storyEnabled));
@@ -254,44 +256,49 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
     }
   };
 
-  const saveVocabPrompt = async () => {
-    const write = promptWrite.current;
+  const save = async (field) => {
+    const write = (field === "band" ? bandWrite : promptWrite).current;
+    const setStatus = field === "band" ? setBandStatus : setPromptStatus;
     clearTimeout(write.timer);
     write.timer = null;
     if (write.active || write.pending === null || !write.mounted) return;
-    const prompt = write.pending;
+    const value = write.pending;
     write.pending = null;
     write.active = true;
-    setPromptStatus("saving");
+    setStatus("saving");
     try {
       const res = await fetch("/api/ielts-writing-preferences", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ vocabPrompt: prompt }),
+        body: JSON.stringify({ [field]: value }),
         keepalive: true,
       });
-      if (!res.ok || (await res.json()).vocabPrompt !== prompt) throw new Error("Prompt save failed");
-      if (write.mounted && write.pending === null) setPromptStatus("saved");
+      if (!res.ok || (await res.json())?.[field] !== value) throw new Error("Preference save failed");
+      if (write.mounted && write.pending === null) setStatus("saved");
     } catch {
       if (write.mounted && write.pending === null) {
-        write.pending = prompt;
-        setPromptStatus("failed");
+        write.pending = value;
+        setStatus("failed");
         return;
       }
     } finally {
       write.active = false;
     }
-    if (write.pending !== null && write.timer === null && write.mounted) void saveVocabPrompt();
+    if (write.mounted && write.pending !== null && write.timer === null) void save(field);
   };
+
+  const saveVocabPrompt = () => void save("vocabPrompt");
 
   useEffect(() => {
     const write = promptWrite.current;
     write.mounted = true;
+    bandWrite.current.mounted = true;
     window.addEventListener("pagehide", saveVocabPrompt);
     loadPreferences();
     return () => {
       void saveVocabPrompt();
       write.mounted = false;
+      bandWrite.current.mounted = false;
       clearTimeout(write.timer);
       window.removeEventListener("pagehide", saveVocabPrompt);
       prefsSeqRef.current += 1;
@@ -584,7 +591,6 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
       formatEnabled: Boolean(formatEnabled),
       format: nextSavedFormat.slice(0, FORMAT_MAX_LEN),
       formats: nextFormats,
-      band: BAND_OPTIONS.includes(band) ? band : "",
       vocabEnabled: Boolean(vocabEnabled),
     };
     const replacingVocabFile = vocabEnabled ? vocabFile : null;
@@ -655,9 +661,6 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
         }
         setRemoveSavedVocabImage(false);
         if (data && typeof data === "object") {
-          const persistedBand =
-            typeof data.band === "string" && BAND_OPTIONS.includes(data.band) ? data.band : payload.band;
-          setBand(persistedBand);
           setVocabEnabled(Boolean(data.vocabEnabled));
           setStoryEnabled(Boolean(data.storyEnabled));
           setStory(typeof data.story === "string" ? data.story.slice(0, STORY_MAX_LEN) : payload.story);
@@ -865,7 +868,11 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
   const handleBandChange = (nextBand) => {
     invalidateResult();
     setBand(nextBand);
-    markPrefsEdited();
+    const write = bandWrite.current;
+    write.edited = true;
+    write.pending = nextBand;
+    setBandStatus("saving");
+    void save("band");
   };
 
   const isTaskReady = Boolean(file ? taskUploadState.status === "ready" : restoredTask);
@@ -1449,6 +1456,7 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
               <select
                 id={bandId}
                 value={band}
+                disabled={!prefsLoaded}
                 onChange={(e) => handleBandChange(e.target.value)}
                 className="min-h-11 w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:border-emerald-500 focus:outline-none"
               >
@@ -1459,6 +1467,16 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                   </option>
                 ))}
               </select>
+              <p role="status" aria-live="polite" className="mt-1 text-xs text-slate-400">
+                {bandStatus === "saving" && vtext("Đang tự lưu…", "Saving…")}
+                {bandStatus === "saved" && vtext("Đã tự lưu band.", "Band saved.")}
+                {bandStatus === "failed" && vtext("Chưa lưu được band.", "Could not save band.")}
+              </p>
+              {bandStatus === "failed" && (
+                <button type="button" onClick={() => void save("band")} className="min-h-11 text-xs underline">
+                  {vtext("Thử lưu lại", "Retry saving")}
+                </button>
+              )}
               <p className="mt-2 text-xs text-slate-400 leading-relaxed">
                 {ptext("Giúp gợi ý mẫu câu và dàn ý vừa sức, dễ áp dụng.")}
               </p>
