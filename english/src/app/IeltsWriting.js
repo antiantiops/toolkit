@@ -1872,8 +1872,8 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
               {[
                 ["brief", ptext("📋 1. Đề bài & Yêu cầu")],
                 ["outline", ptext("🧭 2. Dàn ý & Mẫu câu")],
-                ["write", ptext("✍️ 3. Luyện viết & Góp ý")],
-                ["sample", ptext("📖 4. Bài mẫu song ngữ")],
+                ["sample", ptext("📖 3. Bài mẫu song ngữ")],
+                ["write", ptext("✍️ 4. Luyện viết & Góp ý")],
               ].map(([key, label]) => (
                 <button
                   key={key}
