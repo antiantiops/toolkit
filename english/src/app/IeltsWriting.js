@@ -1941,44 +1941,6 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
             )}
 
             <IeltsWritingPractice guide={guide} activeSection={activeSection} clickableText={clickableText}>
-              {activeSection === "brief" && guide.requirements?.length > 0 && (
-                  <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-emerald-300">{ptext("Yêu cầu cần đáp ứng")}</h3>
-                      <SpeakBtn
-                        text={guide.requirements.join("\n")}
-                        lang={guideSpeechLang}
-                        preferOxford={false}
-                        lockWhilePlaying
-                        aria-label={ptext("Yêu cầu cần đáp ứng")}
-                        className={SPEAK_BTN_CLASS}
-                      />
-                    </div>
-                    <details className="rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-300">
-                      <summary className="cursor-pointer font-semibold text-slate-200 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70">
-                        {ptext("Xem giải thích và điểm cần chú ý")}
-                      </summary>
-                      <p className="mt-2.5 rounded-lg border border-amber-500/25 bg-amber-950/20 px-2.5 py-2 text-xs text-amber-200 leading-relaxed">
-                        {ptext("Chú ý: Đối chiếu từng yêu cầu bên dưới với một dòng cụ thể trong đề bài gốc trước khi lập dàn ý.")}
-                      </p>
-                      <ol className="mt-2.5 space-y-2 list-none p-0 m-0">
-                        {guide.requirements.map((req, idx) => (
-                          <li
-                            key={idx}
-                            className="flex items-start gap-2.5 rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-sm text-slate-200"
-                          >
-                            <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-xs font-semibold text-emerald-300">
-                              {idx + 1}
-                              <span className="sr-only">. </span>
-                            </span>
-                            <span className="min-w-0 break-words leading-relaxed">{req}</span>
-                          </li>
-                        ))}
-                      </ol>
-                    </details>
-                  </div>
-              )}
-
               {activeSection === "outline" && guide.strategy?.length > 0 && (
                 <div>
                   <h3 className="text-sm font-semibold text-emerald-300 mb-2">
