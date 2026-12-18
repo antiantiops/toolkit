@@ -1907,6 +1907,29 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                   />
                 </div>
                 <p className="whitespace-pre-line text-sm text-slate-100 leading-relaxed">{guide.promptText}</p>
+                {guide.promptTranslationVi ? (
+                  <div className="mt-3 border-t border-slate-700/70 pt-3">
+                    <h4 className="text-xs font-semibold text-sky-300">Bản dịch tiếng Việt</h4>
+                    <p className="mt-1 whitespace-pre-line break-words text-sm text-slate-300 leading-relaxed">{guide.promptTranslationVi}</p>
+                  </div>
+                ) : (
+                  <p className="mt-2 text-xs text-slate-400">Chưa có bản dịch. Chọn Tạo hướng dẫn viết IELTS để thử lại.</p>
+                )}
+                {guide.paraphrases?.length > 0 && (
+                  <div className="mt-3 border-t border-slate-700/70 pt-3">
+                    <h4 className="text-xs font-semibold text-emerald-300">Cụm từ diễn đạt lại</h4>
+                    <ul className="mt-2 space-y-2">
+                      {guide.paraphrases.map((item, idx) => (
+                        <li key={`${item.source}-${idx}`} className="break-words rounded-lg bg-slate-900/70 p-2.5 text-sm">
+                          <p className="text-slate-200"><span className="text-slate-400">{item.source}</span> → <span className="font-medium text-emerald-200">{item.en}</span></p>
+                          {item.ipa && <p className="mt-0.5 break-words text-slate-400">IPA (Anh-Mỹ): {item.ipa}</p>}
+                          <p className="mt-0.5 text-slate-300">{item.meaningVi}</p>
+                          <p className="mt-1 text-slate-400"><span className="font-medium">Ví dụ:</span> {item.exampleEn}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
             )}
 

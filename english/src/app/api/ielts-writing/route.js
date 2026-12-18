@@ -106,6 +106,8 @@ Rules:
 - NEVER invent numbers, chart trends, table figures, dates, labels, or details that are not clearly visible in the image.
 - Do NOT write a full model essay and do NOT assign or predict an official IELTS band score.${langRule}
 - Keep "promptText" and "sentenceStarters[].en" in English (achievable starters with [placeholders] tailored to this prompt).
+- Also provide "promptTranslationVi": faithful Vietnamese translation of every legible prompt instruction, keeping line breaks and not adding details. Always Vietnamese, even when targetLang is not vi.
+- Provide up to 6 reusable "paraphrases" grounded in meaningful phrases from promptText, excluding boilerplate. Each row has source, natural English alternative matching meaning/register, optional broad General American IPA transcription of en (slash-delimited; omit rather than guess), Vietnamese meaningVi, and a short English example that does not answer the essay. Always keep meaningVi Vietnamese and en/exampleEn English, regardless of targetLang; IPA remains General American for every targetLang.
 - In "requirements" (keep each item concise, <= 260 chars):
   1) Explain why the prompt matches "taskType" by citing concrete evidence visible in the prompt/visual.
   2) List every prompt obligation: minimum word count (150+ for Task 1, 250+ for Task 2), all bullet points or question parts, and any explicit formatting rule (e.g., omit addresses ONLY if the prompt states it).
@@ -125,6 +127,8 @@ Rules:
   "clarityNote": "Short note if anything is partly unclear, or empty string",
   "taskType": "Academic Task 1 | General Training Task 1 | Task 2 | uncertain",
   "promptText": "Readable prompt text preserved faithfully (max 2500 chars)",
+  "promptTranslationVi": "Faithful Vietnamese translation (max 4500 chars)",
+  "paraphrases": [{"source":"phrase from promptText", "en":"natural English alternative", "ipa":"/broad General American IPA/", "meaningVi":"Vietnamese gloss", "exampleEn":"short English usage example"}],
   "requirements": ["Task-type evidence and prompt obligations"],
   "strategy": [
     { "step": "Format rationale or paragraph/section name", "goal": "Why this format/section fits and what to cover", "tips": ["Concrete prompt-specific hypothetical idea or execution tip"] }
@@ -136,7 +140,8 @@ Rules:
 }
 Bounds: requirements <= 8 items; strategy <= 6 sections (each <= 5 tips); sentenceStarters <= 10 items; checklist <= 8 items.`;
 
-  return targetLang === 'vi' ? base : `${base}${languageInstruction(targetLang)}`;
+  const bilingualExceptions = targetLang === 'vi' ? '' : '\n- Keep promptTranslationVi and paraphrases[].meaningVi in Vietnamese; keep paraphrases[].en and exampleEn in English, regardless of targetLang.';
+  return targetLang === 'vi' ? base : `${base}${languageInstruction(targetLang)}${bilingualExceptions}`;
 }
 
 function normalizeGuide(raw, band) {
@@ -146,6 +151,23 @@ function normalizeGuide(raw, band) {
   const taskType = VALID_TASK_TYPES.has(rawType) ? rawType : 'uncertain';
   const clarityNote = cleanStr(raw.clarityNote, 500);
   const promptText = cleanStr(raw.promptText, 2500);
+  const promptTranslationVi = cleanStr(raw.promptTranslationVi, 4500);
+  const normalizedPrompt = promptText.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+  const paraphrases = Array.isArray(raw.paraphrases)
+    ? raw.paraphrases.slice(0, 24).map(x => {
+        if (!x || typeof x !== 'object') return null;
+        const source = cleanStr(x.source, 180);
+        const en = cleanStr(x.en, 180);
+        const ipa = cleanStr(x.ipa, 180);
+        const meaningVi = cleanStr(x.meaningVi, 240);
+        const exampleEn = cleanStr(x.exampleEn, 240);
+        const normalizedSource = source.toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+        const escapedSource = normalizedSource.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const sourcePattern = normalizedSource ? new RegExp(`(?:^|\\W)${escapedSource}(?=$|\\W)`, 'i') : null;
+        if (!source || !en || !meaningVi || !exampleEn || !sourcePattern?.test(normalizedPrompt) || normalizedSource === en.toLocaleLowerCase().replace(/\s+/g, ' ').trim()) return null;
+        return { source, en, ...(ipa.startsWith('/') && ipa.endsWith('/') ? { ipa } : {}), meaningVi, exampleEn };
+      }).filter(Boolean).filter((item, index, rows) => rows.findIndex(row => row.source.toLocaleLowerCase().replace(/\s+/g, ' ').trim() === item.source.toLocaleLowerCase().replace(/\s+/g, ' ').trim()) === index).slice(0, 6)
+    : [];
   const requirements = cleanList(raw.requirements, 8, 300);
   const strategy = Array.isArray(raw.strategy)
     ? raw.strategy
@@ -180,13 +202,16 @@ function normalizeGuide(raw, band) {
   if (readable && !promptText && !strategy.length && !requirements.length) {
     throw new Error('Empty guide output');
   }
+  const guideReadable = readable && taskType !== 'uncertain' ? true : readable && Boolean(promptText);
 
   return {
-    readable: readable && taskType !== 'uncertain' ? true : readable && Boolean(promptText),
+    readable: guideReadable,
     clarityNote,
     taskType,
     band,
     promptText,
+    promptTranslationVi: guideReadable ? promptTranslationVi : '',
+    paraphrases: guideReadable ? paraphrases : [],
     requirements,
     strategy,
     sentenceStarters,

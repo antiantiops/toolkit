@@ -128,6 +128,16 @@ const TASK2_GUIDE = {
   clarityNote: '',
   taskType: 'Task 2',
   promptText: 'Some people think governments should invest more in public transport than roads. Discuss both views and give your opinion.',
+  promptTranslationVi: 'Một số người cho rằng chính phủ nên đầu tư nhiều hơn vào giao thông công cộng thay vì đường bộ. Thảo luận cả hai quan điểm và nêu ý kiến của bạn.',
+  paraphrases: [
+    { source: 'invest more in public transport', en: 'allocate greater funding to public transit', ipa: '/ˈæləˌkeɪt ˈɡreɪtər ˈfʌndɪŋ tu ˈpʌblɪk ˈtrænzɪt/', meaningVi: 'phân bổ thêm kinh phí cho giao thông công cộng', exampleEn: 'Cities may allocate greater funding to public transit.' },
+    { source: 'think governments', en: 'think governments', meaningVi: 'duplicate phrase', exampleEn: 'duplicate phrase example' },
+    { source: 'government', en: 'public authority', meaningVi: 'chính quyền', exampleEn: 'A public authority can fund transit.' },
+    { source: 'Discuss both views', en: 'Examine both perspectives', meaningVi: 'Xem xét cả hai quan điểm', exampleEn: 'Writers should examine both perspectives.' },
+    { source: 'Discuss both views', en: 'Consider both arguments', meaningVi: 'Cân nhắc cả hai lập luận', exampleEn: 'Writers should consider both arguments.' },
+    { source: 'give your opinion', en: 'state your view', meaningVi: '', exampleEn: 'Please state your view.' },
+    { source: 'rural railways', en: 'rail links in rural areas', meaningVi: 'đường sắt nông thôn', exampleEn: 'Rail links in rural areas can reduce car use.' },
+  ],
   requirements: [
     'Task 2 essay requiring at least 250 words.',
     'Discuss both views and present a clear opinion.',
@@ -244,6 +254,11 @@ const fakePng = Buffer.from('89504e470d0a1a0a', 'hex');
   assert.equal(doneBody.status, 'complete');
   assert.equal(doneBody.guide.readable, true);
   assert.equal(doneBody.guide.taskType, 'Task 2');
+  assert.equal(doneBody.guide.promptText, TASK2_GUIDE.promptText);
+  assert.equal(doneBody.guide.promptTranslationVi, TASK2_GUIDE.promptTranslationVi);
+  assert.deepEqual(doneBody.guide.paraphrases, [TASK2_GUIDE.paraphrases[0], TASK2_GUIDE.paraphrases[3]]);
+  assert.equal(doneBody.guide.paraphrases[0].ipa, TASK2_GUIDE.paraphrases[0].ipa);
+  assert.equal('ipa' in doneBody.guide.paraphrases[1], false);
   assert.equal(doneBody.guide.band, 6.5);
   assert.match(doneBody.guide.personalizationId, UUID_RE);
   assert.equal('personalization' in doneBody.guide, false);
@@ -255,6 +270,9 @@ const fakePng = Buffer.from('89504e470d0a1a0a', 'hex');
   const cachedBody = await cachedRes.json();
   assert.equal(cachedBody.guide.readable, true);
   assert.equal(cachedBody.guide.taskType, 'Task 2');
+  assert.equal(cachedBody.guide.promptText, TASK2_GUIDE.promptText);
+  assert.equal(cachedBody.guide.promptTranslationVi, TASK2_GUIDE.promptTranslationVi);
+  assert.deepEqual(cachedBody.guide.paraphrases, doneBody.guide.paraphrases);
   assert.equal('personalization' in cachedBody.guide, false);
 }
 
