@@ -1941,16 +1941,7 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
             )}
 
             <IeltsWritingPractice guide={guide} activeSection={activeSection} clickableText={clickableText}>
-              {activeSection === "brief" && guide.requirements?.length > 0 && (() => {
-                const selfQuestion =
-                  guide.taskType === "General Training Task 1"
-                    ? "Viết cho ai, để làm gì và phải trả lời những ý nào?"
-                    : guide.taskType === "Academic Task 1"
-                      ? "Đặc điểm chính nào nên đưa vào overview, và có thể nhóm dữ liệu thế nào?"
-                      : guide.taskType === "Task 2"
-                        ? "Đề hỏi mấy việc và có yêu cầu nêu lập trường không?"
-                        : "Đề bài đặt ra mục tiêu gì, có những ý bắt buộc nào và cần văn phong ra sao?";
-                return (
+              {activeSection === "brief" && guide.requirements?.length > 0 && (
                   <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-emerald-300">{ptext("Yêu cầu cần đáp ứng")}</h3>
@@ -1962,14 +1953,6 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                         aria-label={ptext("Yêu cầu cần đáp ứng")}
                         className={SPEAK_BTN_CLASS}
                       />
-                    </div>
-                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/25 px-3 py-2.5">
-                      <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-300">
-                        {ptext("Tự đọc đề và trả lời nhanh")}
-                      </p>
-                      <p className="mt-1 text-sm font-medium text-slate-100 leading-relaxed">
-                        {ptext(selfQuestion)}
-                      </p>
                     </div>
                     <details className="rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-300">
                       <summary className="cursor-pointer font-semibold text-slate-200 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/70">
@@ -1994,8 +1977,7 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                       </ol>
                     </details>
                   </div>
-                );
-              })()}
+              )}
 
               {activeSection === "outline" && guide.strategy?.length > 0 && (
                 <div>
@@ -2091,29 +2073,6 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                 </div>
               )}
 
-              {activeSection === "brief" && guide.checklist?.length > 0 && (
-                <div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                    <h3 className="text-sm font-semibold text-emerald-300">{ptext("Checklist tự kiểm tra")}</h3>
-                    <SpeakBtn
-                      text={guide.checklist.join("\n")}
-                      lang={guideSpeechLang}
-                      preferOxford={false}
-                      lockWhilePlaying
-                      aria-label={ptext("Checklist tự kiểm tra")}
-                      className={SPEAK_BTN_CLASS}
-                    />
-                  </div>
-                  <ul className="space-y-1.5 text-sm text-slate-200">
-                    {guide.checklist.map((item, idx) => (
-                      <li key={idx} className="flex items-start gap-2">
-                        <span aria-hidden="true" className="text-emerald-400">✓</span>
-                        <span>{item}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
             </IeltsWritingPractice>
           </div>
         </div>

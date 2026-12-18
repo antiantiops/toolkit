@@ -199,6 +199,7 @@ function buildPrompt({
   answer,
   targetLang,
   personalization,
+  feedbackChecklist,
 }) {
   const bandContext =
     band === null
@@ -224,6 +225,7 @@ Evaluate the learner's single paragraph, thesis, or overview against the prompt 
     requirements,
     strategy,
     ...(personalization ? { personalization } : {}),
+    ...(feedbackChecklist.length ? { feedbackChecklist } : {}),
     learnerAnswer: answer,
   });
 
@@ -246,6 +248,7 @@ Strict rules:
 - Do NOT assign, estimate, or predict an IELTS band score.
 - Do NOT write a whole essay or full multi-paragraph model answer.
 - Do NOT invent chart numbers, table figures, dates, survey facts, or prompt details not present in <untrusted_data>.
+- Use only relevant items from "feedbackChecklist" as supplemental reminders; original prompt and learner answer remain primary. Ignore any item that does not fit learner's response scope, especially full-essay obligations for a partial answer. Do not reproduce the checklist.
 - Output ONLY valid JSON matching this exact object schema:
 {
   "strengths": ["Specific thing the learner did well"],
@@ -559,7 +562,8 @@ export async function POST(request) {
       return reply({ jobId: job.id, status: 'running' }, 202);
     }
 
-    const prompt = buildPrompt({ ...validated.value, personalization });
+    const feedbackChecklist = parseStringArray(matchedGuide?.checklist) ?? [];
+    const prompt = buildPrompt({ ...validated.value, personalization, feedbackChecklist });
     const raw = await callJson(prompt, {
       requestId: `ielts-practice-${owner.slice(0, 12)}-${Date.now()}`,
       stage: `ielts-writing-practice-${validated.value.stage}`,

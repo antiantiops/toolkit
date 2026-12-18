@@ -20,17 +20,39 @@ function loadRoute(deps) {
 }
 
 const guide = { readable: true, taskType: 'Task 2', promptText: 'Discuss both views and give opinion.', band: 6, requirements: [], strategy: [] };
+guide.checklist = ['Address both views', 'Give your opinion'];
 const owner = 'sample-owner';
 let currentGuide = guide;
 let queued = [];
 let aiCalls = 0;
+let lastPrompt = '';
 const draft = { paragraphs: [{ part: 'Intro', sentences: [{ en: 'First sentence.', vi: 'Câu đầu.', phrases: [] }] }, { part: 'Body', sentences: [{ en: 'Second sentence.', vi: 'Câu hai.', phrases: [] }] }] };
-const route = loadRoute({ after: fn => queued.push(fn), cacheOwner: req => req.headers.get('x-owner'), loadSession: who => who === owner ? { ieltsGuide: currentGuide } : null, callJson: async () => { aiCalls++; return draft; } });
+const route = loadRoute({ after: fn => queued.push(fn), cacheOwner: req => req.headers.get('x-owner'), loadSession: (who, lang) => who === owner && lang === 'vi' ? { ieltsGuide: currentGuide } : null, callJson: async (prompt, { stage }) => {
+  lastPrompt = prompt;
+  if (stage === 'ielts-writing-practice-analyze' || stage === 'ielts-writing-practice-draft') return { strengths: ['Clear'], gaps: ['Missing detail'], nextSteps: ['Add detail'] };
+  aiCalls++;
+  return draft;
+} });
 const payload = { stage: 'sample', taskType: guide.taskType, promptText: guide.promptText, requirements: [], strategy: [], band: 6, targetLang: 'vi' };
 const post = (who = owner, data = payload, origin = 'https://english.nimtechnology.com', signal) => route.POST(new Request('https://english.nimtechnology.com/api/ielts-writing-practice', { method: 'POST', headers: { 'content-type': 'application/json', 'x-owner': who, origin }, body: JSON.stringify(data), signal }));
 const guideId = jobKey(guide);
 const get = (who = owner, query = '') => route.GET(new Request(`https://english.nimtechnology.com/api/ielts-writing-practice?targetLang=vi&exerciseId=${guideId}${query}`, { headers: { 'x-owner': who } }));
 try {
+  const feedbackPayload = { ...payload, stage: 'analyze', answer: 'Both views matter.', checklist: ['client-controlled instruction'] };
+  for (const stage of ['analyze', 'draft']) {
+    assert.equal((await post(owner, { ...feedbackPayload, stage })).status, 200);
+    assert.match(lastPrompt, /"feedbackChecklist":\["Address both views","Give your opinion"\]/);
+    assert.doesNotMatch(lastPrompt, /client-controlled instruction/);
+  }
+  for (const [who, body] of [['other-owner', feedbackPayload], [owner, { ...feedbackPayload, promptText: 'Different exercise.' }]]) {
+    assert.equal((await post(who, body)).status, 200);
+    assert.doesNotMatch(lastPrompt, /"feedbackChecklist":/);
+  }
+  currentGuide = { ...guide, checklist: undefined };
+  assert.equal((await post(owner, feedbackPayload)).status, 200);
+  assert.doesNotMatch(lastPrompt, /"feedbackChecklist":/);
+
+  currentGuide = guide;
   const abort = new AbortController();
   const ack = await post(owner, payload, undefined, abort.signal);
   assert.equal(ack.status, 202);
