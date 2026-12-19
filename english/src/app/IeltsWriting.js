@@ -5,7 +5,7 @@ import { translatePage } from "../lib/lookup/page-ui.mjs";
 import IeltsWritingPractice from "./IeltsWritingPractice";
 import ImageCrop from "./ImageCrop";
 import SpeakBtn from "./SpeakBtn";
-import { ieltsQuestion } from "../lib/ielts-question.mjs";
+import { compactRequirement, ieltsQuestion } from "../lib/ielts-question.mjs";
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const STORY_MAX_LEN = 3000;
@@ -84,6 +84,11 @@ const QUESTION_COLORS = {
   blue: "bg-sky-500/25 text-sky-100",
   green: "bg-emerald-500/25 text-emerald-100",
   pink: "bg-pink-500/25 text-pink-100",
+};
+const REQUIREMENT_COLORS = {
+  violet: ["bg-violet-400 text-violet-950", "text-violet-200"],
+  green: ["bg-emerald-400 text-emerald-950", "text-emerald-300"],
+  pink: ["bg-pink-400 text-pink-950", "text-pink-300"],
 };
 const BAND_OPTIONS = [
   "",
@@ -1916,21 +1921,24 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                   </p>
                   {question.points.length > 0 && (
                     <section className="mt-4 rounded-xl border border-violet-400/40 bg-violet-500/10 px-3 py-2.5">
-                      <h4 className="border-b border-violet-400/30 pb-2 text-sm font-bold text-violet-200">Ý chính cần làm</h4>
-                      <ul className="mt-2 space-y-2 text-sm text-slate-100">
-                        {question.points.map((point, idx) => (
-                          <li key={idx} className="flex items-start gap-2">
-                            <span aria-hidden="true" className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${QUESTION_COLORS[["violet", "green", "pink"][idx % 3]]}`}>✓</span>
-                            <span className="min-w-0 break-words">{point}</span>
-                          </li>
-                        ))}
+                      <h4 className="flex items-center gap-2 border-b border-violet-400/30 pb-2 text-sm font-bold text-violet-200"><svg aria-hidden="true" className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20.5 10A9 9 0 1 1 14 3.5M16.5 12a5 5 0 1 1-4.5-5M12 12l8-8m-4 0h4v4"/></svg>Ý chính cần làm</h4>
+                      <ul className="mt-2 space-y-1.5 text-sm leading-snug text-slate-100">
+                        {question.points.map((point, idx) => {
+                          const { label, color, text, detail } = compactRequirement(point);
+                          const [checkColor, labelColor] = REQUIREMENT_COLORS[color];
+                          const prefix = label && <strong className={labelColor}>{label}{text ? ': ' : ''}</strong>;
+                          return <li key={idx} className="flex items-start gap-2">
+                            <span aria-hidden="true" className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${checkColor}`}>✓</span>
+                            {detail ? <details className="min-w-0 break-words"><summary className="cursor-pointer">{prefix}{text}</summary><p className="mt-1 text-slate-300">{detail}</p></details> : <span className="min-w-0 break-words">{prefix}{text}</span>}
+                          </li>;
+                        })}
                       </ul>
                     </section>
                   )}
                 </div>
                 {guide.promptTranslationVi ? (
                   <details className="group rounded-xl border border-emerald-800 bg-emerald-950/60 text-emerald-100">
-                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-3 font-semibold [&::-webkit-details-marker]:hidden"><span>Bản dịch tiếng Việt</span><span aria-hidden="true" className="group-open:rotate-180">⌄</span></summary>
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-3 font-semibold [&::-webkit-details-marker]:hidden"><span className="flex items-center gap-2"><svg aria-hidden="true" className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M3 4h13v11H3zM8 15v5h13V9h-5M6 7h7M9.5 5.5V7M7 9c1 2 2.5 3 5 4M12 7c-.5 3-2.5 5-5 6M12 18l3-6 3 6m-5-2h4"/></svg>Bản dịch tiếng Việt</span><span aria-hidden="true" className="group-open:rotate-180">⌄</span></summary>
                     <p className="border-t border-emerald-800/70 p-3 whitespace-pre-line break-words text-sm leading-relaxed">{guide.promptTranslationVi}</p>
                   </details>
                 ) : (

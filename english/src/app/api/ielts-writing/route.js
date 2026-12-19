@@ -108,9 +108,9 @@ Rules:
 - Keep "promptText" and "sentenceStarters[].en" in English (achievable starters with [placeholders] tailored to this prompt).
 - Also provide "promptTranslationVi": faithful Vietnamese translation of every legible prompt instruction, keeping line breaks and not adding details. Always Vietnamese, even when targetLang is not vi.
 - Provide up to 6 reusable "paraphrases" grounded in meaningful phrases from promptText, excluding boilerplate. Each row has source, natural English alternative matching meaning/register, optional broad General American IPA transcription of en (slash-delimited; omit rather than guess), Vietnamese meaningVi, and a short English example that does not answer the essay. Always keep meaningVi Vietnamese and en/exampleEn English, regardless of targetLang; IPA remains General American for every targetLang.
-- In "requirements" (keep each item concise, <= 260 chars):
-  1) Explain why the prompt matches "taskType" by citing concrete evidence visible in the prompt/visual.
-  2) List every prompt obligation: minimum word count (150+ for Task 1, 250+ for Task 2), all bullet points or question parts, and any explicit formatting rule (e.g., omit addresses ONLY if the prompt states it).
+- In "requirements" (compact checklist, ideally 8–16 words per item):
+  1) Use a short action label followed by a colon and brief prompt-specific content, e.g. in Vietnamese: "So sánh: kinh nghiệm và sách vở.", "Nêu ý kiến: nguồn nào quan trọng hơn.", "Giải thích: lý do và ví dụ." Keep each item focused on one obligation; omit task-type explanations and redundant standard time/word-count guidance.
+  2) Cover all bullet points, question parts and explicit nonstandard constraints or formatting rules (e.g., omit addresses ONLY if the prompt states it). Never omit an obligation for brevity.
   3) Add task-specific obligations:
      - General Training Task 1: identify recipient, writing purpose, and register (formal, semi-formal, or informal based on the relationship) and list every required bullet point.
      - Academic Task 1: require an overview of key trends/features and accurate reporting of visible evidence only (no invented values).
@@ -129,7 +129,7 @@ Rules:
   "promptText": "Readable prompt text preserved faithfully (max 2500 chars)",
   "promptTranslationVi": "Faithful Vietnamese translation (max 4500 chars)",
   "paraphrases": [{"source":"phrase from promptText", "en":"natural English alternative", "ipa":"/broad General American IPA/", "meaningVi":"Vietnamese gloss", "exampleEn":"short English usage example"}],
-  "requirements": ["Task-type evidence and prompt obligations"],
+  "requirements": ["Short action label: concise prompt-specific obligation"],
   "strategy": [
     { "step": "Format rationale or paragraph/section name", "goal": "Why this format/section fits and what to cover", "tips": ["Concrete prompt-specific hypothetical idea or execution tip"] }
   ],

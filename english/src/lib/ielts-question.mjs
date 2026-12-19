@@ -6,6 +6,18 @@ const directions = [
   ['blue', /\b(?:from|through) (?:personal )?experience\b|\bfrom (?:reading )?books\b|\badvantages and disadvantages\b/gi],
 ];
 
+export function compactRequirement(point) {
+  const clean = point.trim().replace(/^(?:Bạn (?:cần|phải)|Cần phải|Cần|Hãy)\s+/i, '').replace(/\s+/g, ' ');
+  const match = clean.match(/^([^:]{1,45}):\s*(.+)$/);
+  const action = match ? match[1] : clean.match(/^(So sánh(?:\s*(?:&|và)\s*đối chiếu)?|Nêu (?:ý kiến|quan điểm)|Giải thích|Thảo luận|Mô tả|Tóm tắt|Trình bày|Đưa ra (?:lý do|ví dụ))(?=\s|$)/i)?.[0] || '';
+  const label = action ? action[0].toLocaleUpperCase('vi') + action.slice(1) : '';
+  const content = match ? match[2] : clean.slice(action.length).trim();
+  const words = content.split(' ');
+  const color = /^(nêu (?:ý kiến|quan điểm)|quan điểm|ý kiến)/i.test(label) ? 'green' : /^(giải thích|lý do|ví dụ|đưa ra)/i.test(label) ? 'pink' : 'violet';
+  // ponytail: keep legacy long guidance available; new guides generate short obligations directly.
+  return { label, color, text: words.length > 16 ? words.slice(0, 16).join(' ') + '…' : content, detail: words.length > 16 ? content : '' };
+}
+
 export function ieltsQuestion(guide) {
   const original = guide.promptText;
   const task = guide.taskType === 'Task 2' ? 2 : guide.taskType?.endsWith('Task 1') ? 1 : 0;
