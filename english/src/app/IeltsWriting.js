@@ -5,6 +5,7 @@ import { translatePage } from "../lib/lookup/page-ui.mjs";
 import IeltsWritingPractice from "./IeltsWritingPractice";
 import ImageCrop from "./ImageCrop";
 import SpeakBtn from "./SpeakBtn";
+import { ieltsQuestion } from "../lib/ielts-question.mjs";
 
 const MAX_BYTES = 5 * 1024 * 1024;
 const STORY_MAX_LEN = 3000;
@@ -77,6 +78,13 @@ const SPEECH_LANG_MAP = {
 };
 const SPEAK_BTN_CLASS =
   "inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-slate-700/80 bg-slate-900/80 px-2.5 text-slate-200 hover:bg-slate-800 hover:text-white";
+const QUESTION_COLORS = {
+  amber: "bg-amber-500/25 text-amber-100",
+  violet: "bg-violet-500/30 text-violet-100",
+  blue: "bg-sky-500/25 text-sky-100",
+  green: "bg-emerald-500/25 text-emerald-100",
+  pink: "bg-pink-500/25 text-pink-100",
+};
 const BAND_OPTIONS = [
   "",
   "0", "0.5", "1", "1.5", "2", "2.5", "3", "3.5", "4", "4.5",
@@ -1171,6 +1179,8 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
     setFile(null);
   };
 
+  const question = activeSection === "brief" && guide?.promptText ? ieltsQuestion(guide) : null;
+
   return (
     <section aria-label="IELTS Writing" className="space-y-4">
       <div className="rounded-2xl border border-emerald-800/60 bg-slate-900/70 p-4 sm:p-5">
@@ -1891,22 +1901,32 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
               ))}
             </div>
 
-            {activeSection === "brief" && guide.promptText && (
+            {question && (
               <div className="space-y-3 min-w-0">
-                <div className="rounded-2xl border border-slate-700 bg-slate-900 p-4">
-                <h3 className="text-lg font-bold text-violet-300">{guide.taskType === "uncertain" ? ptext("Đề bài đọc được từ ảnh") : guide.taskType}</h3>
-                {guide.taskType === "Task 2" ? <p className="mt-1 text-xs text-slate-300">Thời gian: ~ 40 phút · Độ dài: ≥ 250 từ</p> : guide.taskType?.endsWith("Task 1") ? <p className="mt-1 text-xs text-slate-300">Thời gian: ~ 20 phút · Độ dài: ≥ 150 từ</p> : null}
-                <div className="mt-3 flex items-start gap-2">
-                  <p className="min-w-0 flex-1 whitespace-pre-line break-words text-sm sm:text-base text-slate-100 leading-relaxed">{guide.promptText}</p>
-                  <SpeakBtn
-                    text={guide.promptText}
-                    lang="en-US"
-                    preferOxford={false}
-                    lockWhilePlaying
-                    aria-label={ptext("Đề bài đọc được từ ảnh")}
-                    className={SPEAK_BTN_CLASS}
-                  />
-                </div>
+                <div className="rounded-2xl border border-slate-700 bg-slate-900 p-4" data-ielts-question>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="text-lg font-bold text-violet-300">{!guide.taskType || guide.taskType === "uncertain" ? ptext("Đề bài đọc được từ ảnh") : guide.taskType}</h3>
+                      {guide.taskType === "Task 2" ? <p className="mt-1 text-xs text-slate-300">Thời gian: ~ 40 phút · Độ dài: ≥ 250 từ</p> : guide.taskType?.endsWith("Task 1") ? <p className="mt-1 text-xs text-slate-300">Thời gian: ~ 20 phút · Độ dài: ≥ 150 từ</p> : null}
+                    </div>
+                    <SpeakBtn text={question.text} lang="en-US" preferOxford={false} lockWhilePlaying aria-label={ptext("Đề bài đọc được từ ảnh")} className={SPEAK_BTN_CLASS} />
+                  </div>
+                  <p className="mt-3 whitespace-pre-line break-words text-sm leading-loose text-slate-100 sm:text-base">
+                    {question.parts.map(({ text, color }, idx) => color ? <mark key={idx} className={`box-decoration-clone rounded px-0.5 py-0.5 font-semibold ${QUESTION_COLORS[color]}`}>{text}</mark> : text)}
+                  </p>
+                  {question.points.length > 0 && (
+                    <section className="mt-4 rounded-xl border border-violet-400/40 bg-violet-500/10 px-3 py-2.5">
+                      <h4 className="border-b border-violet-400/30 pb-2 text-sm font-bold text-violet-200">Ý chính cần làm</h4>
+                      <ul className="mt-2 space-y-2 text-sm text-slate-100">
+                        {question.points.map((point, idx) => (
+                          <li key={idx} className="flex items-start gap-2">
+                            <span aria-hidden="true" className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${QUESTION_COLORS[["violet", "green", "pink"][idx % 3]]}`}>✓</span>
+                            <span className="min-w-0 break-words">{point}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
                 </div>
                 {guide.promptTranslationVi ? (
                   <details className="group rounded-xl border border-emerald-800 bg-emerald-950/60 text-emerald-100">
