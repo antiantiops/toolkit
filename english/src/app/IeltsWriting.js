@@ -1924,12 +1924,12 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                       <h4 className="flex items-center gap-2 border-b border-violet-400/30 pb-2 text-sm font-bold text-violet-200"><svg aria-hidden="true" className="h-5 w-5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20.5 10A9 9 0 1 1 14 3.5M16.5 12a5 5 0 1 1-4.5-5M12 12l8-8m-4 0h4v4"/></svg>Ý chính cần làm</h4>
                       <ul className="mt-2 space-y-1.5 text-sm leading-snug text-slate-100">
                         {question.points.map((point, idx) => {
-                          const { label, color, text, detail } = compactRequirement(point);
+                          const { label, color, text } = compactRequirement(point);
                           const [checkColor, labelColor] = REQUIREMENT_COLORS[color];
                           const prefix = label && <strong className={labelColor}>{label}{text ? ': ' : ''}</strong>;
                           return <li key={idx} className="flex items-start gap-2">
                             <span aria-hidden="true" className={`mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${checkColor}`}>✓</span>
-                            {detail ? <details className="min-w-0 break-words"><summary className="cursor-pointer">{prefix}{text}</summary><p className="mt-1 text-slate-300">{detail}</p></details> : <span className="min-w-0 break-words">{prefix}{text}</span>}
+                            <span className="min-w-0 break-words">{prefix}{text}</span>
                           </li>;
                         })}
                       </ul>

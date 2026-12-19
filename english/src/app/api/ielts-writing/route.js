@@ -108,8 +108,8 @@ Rules:
 - Keep "promptText" and "sentenceStarters[].en" in English (achievable starters with [placeholders] tailored to this prompt).
 - Also provide "promptTranslationVi": faithful Vietnamese translation of every legible prompt instruction, keeping line breaks and not adding details. Always Vietnamese, even when targetLang is not vi.
 - Provide up to 6 reusable "paraphrases" grounded in meaningful phrases from promptText, excluding boilerplate. Each row has source, natural English alternative matching meaning/register, optional broad General American IPA transcription of en (slash-delimited; omit rather than guess), Vietnamese meaningVi, and a short English example that does not answer the essay. Always keep meaningVi Vietnamese and en/exampleEn English, regardless of targetLang; IPA remains General American for every targetLang.
-- In "requirements" (compact checklist, ideally 8–16 words per item):
-  1) Use a short action label followed by a colon and brief prompt-specific content, e.g. in Vietnamese: "So sánh: kinh nghiệm và sách vở.", "Nêu ý kiến: nguồn nào quan trọng hơn.", "Giải thích: lý do và ví dụ." Keep each item focused on one obligation; omit task-type explanations and redundant standard time/word-count guidance.
+- In "requirements" (at most 3 concise key points, ideally 8–16 words per item; group related obligations):
+  1) Use a short action label followed by a colon and brief prompt-specific content, e.g. in Vietnamese: "So sánh: kinh nghiệm và sách vở.", "Nêu ý kiến: nguồn nào quan trọng hơn.", "Giải thích: lý do và ví dụ." For a comparison/opinion essay like experience versus books, combine the comparison into one item, the requested opinion into one, and reasons and examples into one. Omit task-type explanations, generic essay advice and redundant standard time/word-count guidance.
   2) Cover all bullet points, question parts and explicit nonstandard constraints or formatting rules (e.g., omit addresses ONLY if the prompt states it). Never omit an obligation for brevity.
   3) Add task-specific obligations:
      - General Training Task 1: identify recipient, writing purpose, and register (formal, semi-formal, or informal based on the relationship) and list every required bullet point.
@@ -138,7 +138,7 @@ Rules:
   ],
   "checklist": ["Self-check item before submitting"]
 }
-Bounds: requirements <= 8 items; strategy <= 6 sections (each <= 5 tips); sentenceStarters <= 10 items; checklist <= 8 items.`;
+Bounds: requirements <= 3 items; strategy <= 6 sections (each <= 5 tips); sentenceStarters <= 10 items; checklist <= 8 items.`;
 
   const bilingualExceptions = targetLang === 'vi' ? '' : '\n- Keep promptTranslationVi and paraphrases[].meaningVi in Vietnamese; keep paraphrases[].en and exampleEn in English, regardless of targetLang.';
   return targetLang === 'vi' ? base : `${base}${languageInstruction(targetLang)}${bilingualExceptions}`;

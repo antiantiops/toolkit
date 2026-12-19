@@ -19,4 +19,12 @@ assert.equal(compactRequirement('Bạn cần giải thích lý do và ví dụ.'
 const long = 'Nêu những ưu điểm và nhược điểm của việc đi làm ở nước ngoài đối với người lao động và gia đình của họ.';
 assert.equal(compactRequirement(long).detail, long);
 assert(compactRequirement(long).text.endsWith('…'));
+const comparison = 'So sánh & đối chiếu: kiến thức từ kinh nghiệm và từ sách vở.';
+const opinion = 'Nêu ý kiến: nguồn nào quan trọng hơn.';
+const explanation = 'Giải thích: lý do và ví dụ cụ thể.';
+const legacy = [comparison, comparison, 'Thảo luận: trình bày các luận điểm.', opinion, explanation, 'Trình bày: kết luận.'];
+assert.deepEqual(ieltsQuestion({ ...guide, requirements: legacy }).points, [comparison, opinion, explanation]);
+assert.equal(legacy.length, 6);
+assert.equal(ieltsQuestion({ taskType: 'General Training Task 1', promptText: letter, requirements: legacy }).points.length, 3);
+assert.deepEqual(ieltsQuestion({ ...guide, requirements: [comparison] }).points, [comparison]);
 console.log('ielts-question: pass');

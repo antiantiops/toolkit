@@ -54,5 +54,9 @@ export function ieltsQuestion(guide) {
     [/\b(?:in your opinion|your (?:own )?opinion|do you agree|which [^?.\n]{1,120}\?)/i, 'Nêu quan điểm và trả lời câu hỏi trong đề.'],
     [/\bgive reasons\b/i, /\bexamples?\b/i.test(text) ? 'Giải thích lý do và đưa ví dụ phù hợp.' : 'Giải thích lý do cho câu trả lời.'],
   ].filter(([pattern]) => pattern.test(text)).map(([, point]) => point);
-  return { text, parts, points: points.length ? points : fallback };
+  const unique = [...new Set(points.length ? points : fallback)];
+  // Prefer one comparison, opinion, and explanation for prompts asking for all three.
+  const keyPoints = /\bcompare and contrast\b/i.test(text) && /\bin your opinion\b/i.test(text) && /\bgive reasons\b/i.test(text)
+    ? ['violet', 'green', 'pink'].map(color => unique.find(point => compactRequirement(point).color === color)) : [];
+  return { text, parts, points: keyPoints.length === 3 && keyPoints.every(Boolean) ? keyPoints : unique.slice(0, 3) };
 }
