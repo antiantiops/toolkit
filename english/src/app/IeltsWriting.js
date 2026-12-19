@@ -1870,7 +1870,7 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
 
             <div className="flex gap-2 overflow-x-auto pb-1">
               {[
-                ["brief", ptext("📋 1. Đề bài & Yêu cầu")],
+                ["brief", "1. Question & Paraphrase"],
                 ["outline", ptext("🧭 2. Dàn ý & Mẫu câu")],
                 ["sample", ptext("📖 3. Bài mẫu song ngữ")],
                 ["write", ptext("✍️ 4. Luyện viết & Góp ý")],
@@ -1892,11 +1892,12 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
             </div>
 
             {activeSection === "brief" && guide.promptText && (
-              <div className="rounded-xl border border-slate-700/80 bg-slate-950/70 p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-                    {ptext("Đề bài đọc được từ ảnh")}
-                  </h3>
+              <div className="space-y-3 min-w-0">
+                <div className="rounded-2xl border border-slate-700 bg-slate-900 p-4">
+                <h3 className="text-lg font-bold text-violet-300">{guide.taskType === "uncertain" ? ptext("Đề bài đọc được từ ảnh") : guide.taskType}</h3>
+                {guide.taskType === "Task 2" ? <p className="mt-1 text-xs text-slate-300">Thời gian: ~ 40 phút · Độ dài: ≥ 250 từ</p> : guide.taskType?.endsWith("Task 1") ? <p className="mt-1 text-xs text-slate-300">Thời gian: ~ 20 phút · Độ dài: ≥ 150 từ</p> : null}
+                <div className="mt-3 flex items-start gap-2">
+                  <p className="min-w-0 flex-1 whitespace-pre-line break-words text-sm sm:text-base text-slate-100 leading-relaxed">{guide.promptText}</p>
                   <SpeakBtn
                     text={guide.promptText}
                     lang="en-US"
@@ -1906,29 +1907,35 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                     className={SPEAK_BTN_CLASS}
                   />
                 </div>
-                <p className="whitespace-pre-line text-sm text-slate-100 leading-relaxed">{guide.promptText}</p>
+                </div>
                 {guide.promptTranslationVi ? (
-                  <div className="mt-3 border-t border-slate-700/70 pt-3">
-                    <h4 className="text-xs font-semibold text-sky-300">Bản dịch tiếng Việt</h4>
-                    <p className="mt-1 whitespace-pre-line break-words text-sm text-slate-300 leading-relaxed">{guide.promptTranslationVi}</p>
-                  </div>
+                  <details className="group rounded-xl border border-emerald-800 bg-emerald-950/60 text-emerald-100">
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-2 p-3 font-semibold [&::-webkit-details-marker]:hidden"><span>Bản dịch tiếng Việt</span><span aria-hidden="true" className="group-open:rotate-180">⌄</span></summary>
+                    <p className="border-t border-emerald-800/70 p-3 whitespace-pre-line break-words text-sm leading-relaxed">{guide.promptTranslationVi}</p>
+                  </details>
                 ) : (
                   <p className="mt-2 text-xs text-slate-400">Chưa có bản dịch. Chọn Tạo hướng dẫn viết IELTS để thử lại.</p>
                 )}
                 {guide.paraphrases?.length > 0 && (
-                  <div className="mt-3 border-t border-slate-700/70 pt-3">
-                    <h4 className="text-xs font-semibold text-emerald-300">Cụm từ diễn đạt lại</h4>
-                    <ul className="mt-2 space-y-2">
+                  <section>
+                    <h4 className="mb-3 text-base font-bold text-slate-100">Paraphrase (Cụm diễn đạt lại)</h4>
+                    <ol className="space-y-3">
                       {guide.paraphrases.map((item, idx) => (
-                        <li key={`${item.source}-${idx}`} className="break-words rounded-lg bg-slate-900/70 p-2.5 text-sm">
-                          <p className="text-slate-200"><span className="text-slate-400">{item.source}</span> → <span className="font-medium text-emerald-200">{item.en}</span></p>
-                          {item.ipa && <p className="mt-0.5 break-words text-slate-400">IPA (Anh-Mỹ): {item.ipa}</p>}
-                          <p className="mt-0.5 text-slate-300">{item.meaningVi}</p>
-                          <p className="mt-1 text-slate-400"><span className="font-medium">Ví dụ:</span> {item.exampleEn}</p>
+                        <li key={`${item.source}-${idx}`} className="flex items-start gap-2 sm:gap-3 rounded-2xl border border-slate-700 bg-slate-900 p-3 text-sm sm:text-base">
+                          <span className="shrink-0 rounded-lg bg-violet-500/25 px-2.5 py-1 font-bold text-violet-200">{idx + 1}</span>
+                          <div className="min-w-0 flex-1 break-words space-y-2">
+                            <p className="leading-loose text-slate-100">{item.source} → <span className="rounded-md bg-violet-500/25 px-1.5 py-0.5 font-semibold text-violet-200 box-decoration-clone">{item.en}</span></p>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {item.ipa && <p className="text-sm text-slate-300">IPA (Anh-Mỹ): {item.ipa}</p>}
+                              <SpeakBtn text={item.en} lang="en-US" preferOxford={false} lockWhilePlaying aria-label={`Đọc ${item.en}`} className={SPEAK_BTN_CLASS} />
+                            </div>
+                            <div className="flex items-start gap-2"><span className="shrink-0 rounded-md bg-slate-700 px-2 py-0.5 text-violet-200 font-medium">Nghĩa</span><span className="min-w-0 text-slate-200">{item.meaningVi}</span></div>
+                            <div className="flex items-start gap-2 rounded-lg bg-slate-800 p-2"><span className="shrink-0 rounded-md bg-sky-900/70 px-2 py-0.5 font-medium text-sky-300">Ví dụ</span><span className="min-w-0 text-slate-200">{item.exampleEn}</span></div>
+                          </div>
                         </li>
                       ))}
-                    </ul>
-                  </div>
+                    </ol>
+                  </section>
                 )}
               </div>
             )}
