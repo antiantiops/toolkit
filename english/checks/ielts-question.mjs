@@ -8,7 +8,11 @@ assert.equal(result.text, prompt);
 assert.equal(result.parts.map(p => p.text).join(''), prompt);
 for (const color of ['amber', 'violet', 'blue', 'green', 'pink']) assert(result.parts.some(p => p.color === color));
 assert(result.parts.some(p => p.color === 'green' && p.text === 'which source is more important?'));
-assert.deepEqual(result.points, guide.requirements);
+const comparison = 'So sánh & đối chiếu: kiến thức từ kinh nghiệm và từ sách vở.';
+const opinion = 'Nêu ý kiến: nguồn nào quan trọng hơn.';
+const explanation = 'Giải thích: đưa ra lý do và ví dụ cụ thể.';
+const expected = [comparison, opinion, explanation];
+assert.deepEqual(result.points, expected);
 assert(guide.promptText.startsWith('Task 2\n'));
 const letter = 'Write a letter to your manager.\nExplain why you need leave.\nDo not write any addresses.';
 assert.equal(ieltsQuestion({ taskType: 'General Training Task 1', promptText: letter }).text, letter);
@@ -19,12 +23,14 @@ assert.equal(compactRequirement('Bạn cần giải thích lý do và ví dụ.'
 const long = 'Nêu những ưu điểm và nhược điểm của việc đi làm ở nước ngoài đối với người lao động và gia đình của họ.';
 assert.equal(compactRequirement(long).detail, long);
 assert(compactRequirement(long).text.endsWith('…'));
-const comparison = 'So sánh & đối chiếu: kiến thức từ kinh nghiệm và từ sách vở.';
-const opinion = 'Nêu ý kiến: nguồn nào quan trọng hơn.';
-const explanation = 'Giải thích: lý do và ví dụ cụ thể.';
-const legacy = [comparison, comparison, 'Thảo luận: trình bày các luận điểm.', opinion, explanation, 'Trình bày: kết luận.'];
-assert.deepEqual(ieltsQuestion({ ...guide, requirements: legacy }).points, [comparison, opinion, explanation]);
+const legacy = ['Trình bày: mở bài và kết luận.', comparison,  'Thảo luận: trình bày các luận điểm.', opinion, explanation, 'Trình bày: kết luận.'];
+assert.deepEqual(ieltsQuestion({ ...guide, requirements: legacy }).points, expected);
 assert.equal(legacy.length, 6);
 assert.equal(ieltsQuestion({ taskType: 'General Training Task 1', promptText: letter, requirements: legacy }).points.length, 3);
-assert.deepEqual(ieltsQuestion({ ...guide, requirements: [comparison] }).points, [comparison]);
+for (const requirements of [[], [comparison], ['Trình bày: mở bài.', 'Thảo luận: cấu trúc.', 'Kết luận: tóm tắt.'], [explanation, opinion, comparison]]) {
+  assert.deepEqual(ieltsQuestion({ ...guide, requirements }).points, expected);
+}
+const other = ieltsQuestion({ taskType: 'Task 2', promptText: 'Compare and contrast cities and villages. In your opinion, which place is better? Give reasons.', requirements: legacy });
+assert.deepEqual(other.points, ['So sánh & đối chiếu: hai đối tượng được nêu trong đề.', 'Nêu ý kiến: trả lời câu hỏi quan điểm trong đề.', 'Giải thích: đưa ra lý do cụ thể.']);
+assert.deepEqual(ieltsQuestion({ taskType: 'General Training Task 1', promptText: letter, requirements: [comparison] }).points, [comparison]);
 console.log('ielts-question: pass');

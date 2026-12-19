@@ -1954,11 +1954,11 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                           <div className="min-w-0 flex-1 break-words space-y-2">
                             <p className="leading-loose text-slate-100">{item.source} → <span className="rounded-md bg-violet-500/25 px-1.5 py-0.5 font-semibold text-violet-200 box-decoration-clone">{item.en}</span></p>
                             <div className="flex flex-wrap items-center gap-2">
-                              {item.ipa && <p className="text-sm text-slate-300">IPA (Anh-Mỹ): {item.ipa}</p>}
+                              {item.ipa && <p className="text-sm text-slate-300">IPA (US): {item.ipa}</p>}
                               <SpeakBtn text={item.en} lang="en-US" preferOxford={false} lockWhilePlaying aria-label={`Đọc ${item.en}`} className={SPEAK_BTN_CLASS} />
                             </div>
-                            <div className="flex items-start gap-2"><span className="shrink-0 rounded-md bg-slate-700 px-2 py-0.5 text-violet-200 font-medium">Nghĩa</span><span className="min-w-0 text-slate-200">{item.meaningVi}</span></div>
-                            <div className="flex items-start gap-2 rounded-lg bg-slate-800 p-2"><span className="shrink-0 rounded-md bg-sky-900/70 px-2 py-0.5 font-medium text-sky-300">Ví dụ</span><span className="min-w-0 text-slate-200">{item.exampleEn}</span></div>
+                            <div className="flex items-start gap-2"><span className="shrink-0 rounded-md bg-slate-700 px-2 py-0.5 text-violet-200 font-medium">Meaning</span><span className="min-w-0 text-slate-200">{item.meaningVi}</span></div>
+                            <div className="flex items-start gap-2 rounded-lg bg-slate-800 p-2"><span className="shrink-0 rounded-md bg-sky-900/70 px-2 py-0.5 font-medium text-sky-300">Ex</span><span className="min-w-0 text-slate-200">{item.exampleEn}</span></div>
                           </div>
                         </li>
                       ))}

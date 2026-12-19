@@ -55,8 +55,14 @@ export function ieltsQuestion(guide) {
     [/\bgive reasons\b/i, /\bexamples?\b/i.test(text) ? 'Giải thích lý do và đưa ví dụ phù hợp.' : 'Giải thích lý do cho câu trả lời.'],
   ].filter(([pattern]) => pattern.test(text)).map(([, point]) => point);
   const unique = [...new Set(points.length ? points : fallback)];
-  // Prefer one comparison, opinion, and explanation for prompts asking for all three.
-  const keyPoints = /\bcompare and contrast\b/i.test(text) && /\bin your opinion\b/i.test(text) && /\bgive reasons\b/i.test(text)
-    ? ['violet', 'green', 'pink'].map(color => unique.find(point => compactRequirement(point).color === color)) : [];
-  return { text, parts, points: keyPoints.length === 3 && keyPoints.every(Boolean) ? keyPoints : unique.slice(0, 3) };
+  // Derive these three explicit obligations from the question, even for incomplete legacy guides.
+  if (/\bcompare and contrast\b/i.test(text) && /\bin your opinion\b/i.test(text) && /\bgive reasons\b/i.test(text)) {
+    const booksAndExperience = /\bcompare and contrast\b[^?]*\bknowledge\b[^?]*\bfrom (?:personal )?experience\b[^?]*\bfrom (?:reading )?books\b/i.test(text);
+    return { text, parts, points: [
+      `So sánh & đối chiếu: ${booksAndExperience ? 'kiến thức từ kinh nghiệm và từ sách vở.' : 'hai đối tượng được nêu trong đề.'}`,
+      `Nêu ý kiến: ${/\bwhich source is more important\s*\?/i.test(text) ? 'nguồn nào quan trọng hơn.' : 'trả lời câu hỏi quan điểm trong đề.'}`,
+      `Giải thích: ${/\bexamples?\b/i.test(text) ? 'đưa ra lý do và ví dụ cụ thể.' : 'đưa ra lý do cụ thể.'}`,
+    ] };
+  }
+  return { text, parts, points: unique.slice(0, 3) };
 }
