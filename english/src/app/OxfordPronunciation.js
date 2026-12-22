@@ -210,13 +210,13 @@ export default function OxfordPronunciation({ word, pronunciation, ipa, onLoaded
           </button>}
         </span>;
       })}</div>
-      <a href={oxfordListenUrl || undefined} className="text-xs text-slate-400 underline">Nguồn: Oxford</a>
+      <a href={oxfordListenUrl || undefined} target="_blank" rel="noopener noreferrer" className="text-xs text-slate-400 underline">Nguồn: Oxford</a>
     </> : error ? <>
       {renderLegacy()}
       <div role="alert" className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-amber-300">
         <span>{error}</span>
         <button type="button" onClick={() => setRetry(n => n + 1)} className="min-h-11 px-2 underline">Thử lại</button>
-        {oxfordListenUrl && <a href={oxfordListenUrl} className="inline-flex min-h-11 items-center px-1 text-violet-200 underline hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400">Nghe trên Oxford</a>}
+        {oxfordListenUrl && <a href={oxfordListenUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center px-1 text-violet-200 underline hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400">Nghe trên Oxford</a>}
       </div>
     </> : <span className="text-xs text-slate-400" aria-live="polite">Đang tải phát âm Oxford…</span>}
     {value && error && (
@@ -232,7 +232,7 @@ export default function OxfordPronunciation({ word, pronunciation, ipa, onLoaded
               Thử lại
             </button>
           )}
-          {oxfordListenUrl && <a href={oxfordListenUrl} className="inline-flex min-h-11 items-center px-1 text-violet-200 underline hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400">Nghe trên Oxford</a>}
+          {oxfordListenUrl && <a href={oxfordListenUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center px-1 text-violet-200 underline hover:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-violet-400">Nghe trên Oxford</a>}
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">{ttsFallback}</div>
       </div>
