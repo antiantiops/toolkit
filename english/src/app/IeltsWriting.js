@@ -205,6 +205,7 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
   const [prefsSaveStatus, setPrefsSaveStatus] = useState(null);
   const [prefsSaveError, setPrefsSaveError] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [combiningVocab, setCombiningVocab] = useState(false);
   const [jobProgress, setJobProgress] = useState(null);
   const [error, setError] = useState(null);
   const [guide, setGuide] = useState(null);
@@ -605,6 +606,7 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
       !prefsLoaded ||
       prefsLoading ||
       prefsSaving ||
+      combiningVocab ||
       (replacingVocabSelected && vocabUploadState.status !== "ready")
     ) {
       return;
@@ -897,6 +899,75 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
     setCropSession({ kind: "vocabulary", file: nextFile });
   };
 
+  const handleSelectVocabFiles = async (files) => {
+    if (combiningVocab) return;
+    const selected = Array.from(files || []);
+    if (!selected.length) return;
+    if (selected.length === 1) return handleSelectVocabFile(selected[0]);
+    if (selected.length > 4) {
+      setVocabError(vtext("Chỉ chọn tối đa 4 ảnh từ vựng.", "Choose up to 4 vocabulary images."));
+      return;
+    }
+    for (const imageFile of selected) {
+      const validationError = validateImageFile(imageFile, "vocabulary");
+      if (validationError) {
+        setVocabError(validationError);
+        return;
+      }
+    }
+    setVocabError(null);
+    setCombiningVocab(true);
+    try {
+      const images = [];
+      let width = 0;
+      let totalHeight = 0;
+      for (const imageFile of selected) {
+        const url = URL.createObjectURL(imageFile);
+        try {
+          const image = new Image();
+          await new Promise((resolve, reject) => {
+            image.onload = resolve;
+            image.onerror = () => reject(new Error(vtext("Không đọc được ảnh từ vựng.", "Could not read vocabulary image.")));
+            image.src = url;
+          });
+          images.push({ image, width: image.naturalWidth, height: image.naturalHeight });
+          width = Math.max(width, image.naturalWidth);
+          totalHeight += image.naturalHeight;
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+      }
+      const scale = Math.min(1, 1600 / width, 8000 / totalHeight, Math.sqrt(12000000 / (width * totalHeight)));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.floor(width * scale));
+      canvas.height = Math.max(1, Math.floor(totalHeight * scale));
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error(vtext("Không thể ghép ảnh từ vựng.", "Could not combine vocabulary images."));
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      let y = 0;
+      for (const item of images) {
+        const w = Math.max(1, Math.floor(item.width * scale));
+        const h = Math.max(1, Math.floor(item.height * scale));
+        const x = Math.floor((canvas.width - w) / 2);
+        context.drawImage(item.image, x, y, w, h);
+        y += h;
+      }
+      let blob = null;
+      for (const quality of [0.9, 0.8, 0.7, 0.6, 0.5]) {
+        blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+        if (!blob || blob.size <= MAX_BYTES) break;
+      }
+      if (!blob) throw new Error(vtext("Không thể tạo ảnh từ vựng ghép.", "Could not create combined vocabulary image."));
+      if (blob.size > MAX_BYTES) throw new Error(vtext("Ảnh từ vựng ghép vượt quá 5 MiB.", "Combined vocabulary image exceeds 5 MiB."));
+      handleSelectVocabFile(new File([blob], "ielts-vocab-combined.jpg", { type: "image/jpeg" }));
+    } catch (cause) {
+      setVocabError(cause instanceof Error ? cause.message : vtext("Không thể ghép ảnh từ vựng.", "Could not combine vocabulary images."));
+    } finally {
+      setCombiningVocab(false);
+    }
+  };
+
   const handleRemoveVocabFile = () => {
     discardCachedImage("vocabulary");
     if (restoredVocab && !vocabFile) setVocabChoice(false);
@@ -960,11 +1031,12 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
   const isTaskReady = Boolean(file ? taskUploadState.status === "ready" : restoredTask);
   const isVocabBlocked = Boolean(hasVocabulary && vocabFile && vocabUploadState.status !== "ready") ||
     Boolean(!file && restoredTask && !vocabFile && vocabChoice !== false && cacheVocabPending);
-  const canSubmit = Boolean(isTaskReady && !isVocabBlocked && !loading);
+  const canSubmit = Boolean(isTaskReady && !isVocabBlocked && !combiningVocab && !loading);
   const canSavePreferences = Boolean(
     prefsLoaded &&
       !prefsLoading &&
       !prefsSaving &&
+      !combiningVocab &&
       !(vocabEnabled && vocabFile && vocabUploadState.status !== "ready")
   );
 
@@ -1298,6 +1370,7 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                   <div role="group" aria-labelledby={vocabLabelId} className="inline-flex rounded-lg border border-slate-700 bg-slate-900 p-0.5">
                     <button
                       type="button"
+                      disabled={combiningVocab}
                       aria-pressed={!hasVocabulary}
                       onClick={() => {
                         invalidateResult();
@@ -1343,7 +1416,10 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
 
                     <div>
                       <label htmlFor={vocabImageId} className="block text-xs font-medium text-slate-300 mb-1.5">
-                        {vtext("Ảnh bảng/danh sách từ vựng (JPEG, PNG, WebP · tối đa 5 MiB, không bắt buộc)", "Vocabulary image (JPEG, PNG, WebP · max 5 MiB, optional)")}
+                        {vtext(
+                          "Ảnh bảng/danh sách từ vựng (1–4 ảnh, tự ghép theo thứ tự · JPEG, PNG, WebP · mỗi ảnh ≤ 5 MiB, không bắt buộc)",
+                          "Vocabulary images (1–4 images, merged in order · JPEG, PNG, WebP · max 5 MiB each, optional)"
+                        )}
                       </label>
                       {vocabPreviewUrl || (!vocabFile && restoredVocab) ? (
                         <div className="rounded-xl border border-emerald-600/60 bg-slate-950/60 p-3 space-y-2.5">
@@ -1442,19 +1518,21 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                       ) : (
                         <button
                           type="button"
+                          disabled={combiningVocab}
                           onClick={() => vocabFileRef.current?.click()}
                           onDragOver={(e) => e.preventDefault()}
                           onDrop={(e) => {
                             e.preventDefault();
-                            const dropped = e.dataTransfer.files?.[0];
-                            if (dropped) handleSelectVocabFile(dropped);
+                            void handleSelectVocabFiles(e.dataTransfer.files);
                           }}
-                          className="w-full rounded-xl border border-dashed border-emerald-600/50 hover:border-emerald-400 bg-slate-950/40 px-4 py-5 text-center transition-colors"
+                          className="w-full rounded-xl border border-dashed border-emerald-600/50 hover:border-emerald-400 disabled:opacity-60 disabled:cursor-not-allowed bg-slate-950/40 px-4 py-5 text-center transition-colors"
                         >
                           <div className="text-sm font-medium text-slate-200">
-                            {vtext("Chọn hoặc kéo thả 1 ảnh từ vựng", "Choose or drag and drop 1 vocabulary image")}
+                            {combiningVocab
+                              ? vtext("Đang ghép ảnh từ vựng...", "Combining vocabulary images...")
+                              : vtext("Chọn hoặc kéo thả 1–4 ảnh từ vựng (tự ghép theo thứ tự)", "Choose or drag and drop 1–4 vocabulary images (merged in order)")}
                           </div>
-                          <div className="mt-1 text-xs text-slate-400">{ptext("JPEG, PNG hoặc WebP · ≤ 5 MiB")}</div>
+                          <div className="mt-1 text-xs text-slate-400">{ptext("JPEG, PNG hoặc WebP · ≤ 5 MiB / ảnh")}</div>
                         </button>
                       )}
                       {removeSavedVocabImage && savedVocabImageId && !vocabPreviewUrl && (
@@ -1470,10 +1548,11 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                         ref={vocabFileRef}
                         type="file"
                         accept="image/jpeg,image/png,image/webp"
+                        multiple
+                        disabled={combiningVocab}
                         className="sr-only"
                         onChange={(e) => {
-                          const chosen = e.target.files?.[0] || null;
-                          handleSelectVocabFile(chosen);
+                          void handleSelectVocabFiles(e.target.files);
                           e.target.value = "";
                         }}
                       />
