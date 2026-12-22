@@ -130,7 +130,6 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
   const storyLabelId = useId();
   const formatLabelId = useId();
   const fileRef = useRef(null);
-  const [combiningFiles, setCombiningFiles] = useState(false);
   const vocabFileRef = useRef(null);
   const abortRef = useRef(null);
   const requestSeq = useRef(0);
@@ -887,69 +886,6 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
     setCropSession({ kind: "task", file: nextFile });
   };
 
-  const handleSelectTaskFiles = async (files) => {
-    const selected = Array.from(files || []);
-    if (!selected.length) return;
-    if (selected.length === 1) return handleSelectFile(selected[0]);
-    if (selected.length > 4) {
-      setError(vtext("Chỉ chọn tối đa 4 ảnh.", "Choose up to 4 images."));
-      return;
-    }
-    for (const imageFile of selected) {
-      const validationError = validateImageFile(imageFile, "task");
-      if (validationError) {
-        setError(validationError);
-        return;
-      }
-    }
-    setCombiningFiles(true);
-    try {
-      const images = [];
-      let width = 0;
-      let totalHeight = 0;
-      for (const imageFile of selected) {
-        const url = URL.createObjectURL(imageFile);
-        try {
-          const image = new Image();
-          await new Promise((resolve, reject) => {
-            image.onload = resolve;
-            image.onerror = () => reject(new Error(vtext("Không đọc được ảnh.", "Could not read image.")));
-            image.src = url;
-          });
-          images.push({ image, width: image.naturalWidth, height: image.naturalHeight });
-          width = Math.max(width, image.naturalWidth);
-          totalHeight += image.naturalHeight;
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-      }
-      const scale = Math.min(1, 1600 / width, 8000 / totalHeight, Math.sqrt(12000000 / (width * totalHeight)));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.max(1, Math.floor(width * scale));
-      canvas.height = Math.max(1, Math.floor(totalHeight * scale));
-      const context = canvas.getContext("2d");
-      if (!context) throw new Error(vtext("Không thể ghép ảnh.", "Could not combine images."));
-      context.fillStyle = "#fff";
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      let y = 0;
-      for (const item of images) {
-        const w = Math.max(1, Math.floor(item.width * scale));
-        const h = Math.max(1, Math.floor(item.height * scale));
-        const x = Math.floor((canvas.width - w) / 2);
-        context.drawImage(item.image, x, y, w, h);
-        y += h;
-      }
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.9));
-      if (!blob) throw new Error(vtext("Không thể tạo ảnh ghép.", "Could not create combined image."));
-      if (blob.size > MAX_BYTES) throw new Error(vtext("Ảnh ghép vượt quá 5 MiB.", "Combined image exceeds 5 MiB."));
-      handleSelectFile(new File([blob], "ielts-task-combined.jpg", { type: "image/jpeg" }));
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : vtext("Không thể ghép ảnh.", "Could not combine images."));
-    } finally {
-      setCombiningFiles(false);
-    }
-  };
-
   const handleSelectVocabFile = (nextFile) => {
     if (!nextFile) return;
     const validationError = validateImageFile(nextFile, "vocabulary");
@@ -1254,14 +1190,14 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
     <section aria-label="IELTS Writing" className="space-y-4">
       <div className="rounded-2xl border border-emerald-800/60 bg-slate-900/70 p-4 sm:p-5">
         <p className="text-sm text-slate-200 leading-relaxed">
-          {vtext("Tải lên tối đa 4 ảnh đề bài IELTS Writing (Task 1 hoặc Task 2); ảnh sẽ ghép theo thứ tự. Chỉ mang tính hướng dẫn học tập, không phải điểm chấm IELTS chính thức.", "Upload up to 4 IELTS Writing task images (Task 1 or Task 2); images combine in order. For study guidance only, not an official IELTS score.")}
+          {ptext("Tải lên 1 ảnh đề bài IELTS Writing (Task 1 hoặc Task 2) để nhận hướng dẫn viết phù hợp trình độ. Chỉ mang tính hướng dẫn học tập, không phải điểm chấm IELTS chính thức.")}
         </p>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-start">
             <div className="sm:col-span-2">
               <label htmlFor={inputId} className="block text-xs font-semibold uppercase tracking-wider text-emerald-300 mb-2">
-                {vtext("Ảnh đề bài IELTS (JPEG, PNG, WebP · mỗi ảnh tối đa 5 MiB)", "IELTS task images (JPEG, PNG, WebP · max 5 MiB each)")}
+                {ptext("Ảnh đề bài IELTS (JPEG, PNG, WebP · tối đa 5 MiB)")}
               </label>
 
               {previewUrl || (!file && restoredTask) ? (
@@ -1330,13 +1266,14 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={(e) => {
                     e.preventDefault();
-                    void handleSelectTaskFiles(e.dataTransfer.files);
+                    const dropped = e.dataTransfer.files?.[0];
+                    if (dropped) handleSelectFile(dropped);
                   }}
                   className="w-full rounded-xl border-2 border-dashed border-emerald-600/50 hover:border-emerald-400 bg-slate-950/40 px-4 py-8 text-center transition-colors"
                 >
                   <div className="text-3xl mb-2" aria-hidden="true">📝</div>
-                  <div className="text-sm font-semibold text-slate-200">{vtext("Chọn hoặc kéo thả tối đa 4 ảnh đề IELTS", "Choose or drop up to 4 IELTS task images")}</div>
-                  <div className="mt-1 text-xs text-slate-400">{vtext("JPEG, PNG hoặc WebP · mỗi ảnh ≤ 5 MiB", "JPEG, PNG or WebP · ≤ 5 MiB each")}</div>
+                  <div className="text-sm font-semibold text-slate-200">{ptext("Chọn hoặc kéo thả 1 ảnh đề IELTS")}</div>
+                  <div className="mt-1 text-xs text-slate-400">{ptext("JPEG, PNG hoặc WebP · ≤ 5 MiB")}</div>
                 </button>
               )}
 
@@ -1345,10 +1282,10 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
                 ref={fileRef}
                 type="file"
                 accept="image/jpeg,image/png,image/webp"
-                multiple
                 className="sr-only"
                 onChange={(e) => {
-                  void handleSelectTaskFiles(e.target.files);
+                  const chosen = e.target.files?.[0] || null;
+                  handleSelectFile(chosen);
                   e.target.value = "";
                 }}
               />
@@ -1801,13 +1738,11 @@ export default function IeltsWriting({ onGuideChange, clickableText }) {
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="submit"
-              disabled={!canSubmit || combiningFiles}
-              aria-busy={loading || combiningFiles}
+              disabled={!canSubmit}
+              aria-busy={loading}
               className="min-h-11 w-full sm:w-auto rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-700 disabled:cursor-not-allowed px-6 py-3 text-sm sm:text-base font-semibold text-white transition-colors"
             >
-              {combiningFiles
-                ? vtext("Đang ghép ảnh...", "Combining images...")
-                : loading
+              {loading
                 ? jobProgress?.phase === "uploadTask" || jobProgress?.phase === "uploadVocab"
                   ? vtext("Đang tải ảnh lên...", "Uploading images...")
                   : jobProgress?.phase === "submitJob"
