@@ -29,7 +29,7 @@ async function postJson(url, headers, body, signal) {
   });
 }
 
-export async function callJson(content, { requestId, stage, maxTokens = 4096, shape = "array", model = process.env.NINEROUTER_MODEL || 'ag/gemini-3.8-flash-high', fallbackModel, timeoutMs, signal } = {}) {
+export async function callJson(content, { requestId, stage, maxTokens = 4096, shape = "array", model = process.env.NINEROUTER_MODEL || 'high-english', timeoutMs, signal } = {}) {
   timeoutMs ??= Array.isArray(content) && content.some(part => part?.type === 'image_url') ? 600000 : 120000;
   const started = Date.now();
   const headers = { 'Content-Type': 'application/json' };
@@ -63,13 +63,9 @@ export async function callJson(content, { requestId, stage, maxTokens = 4096, sh
     if (!trimmed || jsonError || !data || typeof data !== 'object') {
       throw new Error(`9router invalid JSON response: ${snippet || 'Empty upstream response'}`);
     }
-    if (fallbackModel && model.startsWith('ag/') && data.choices?.[0]?.finish_reason === 'recitation') {
-      log('fallback', { model, fallbackModel, reason: 'recitation' });
-      return await callJson(content, { requestId, stage, maxTokens, shape, model: fallbackModel, timeoutMs, signal });
-    }
     const text = data.choices?.[0]?.message?.content || '';
     const match = (shape === "array" ? text.match(/\[[\s\S]*\]/) : text.match(/\{[\s\S]*\}/));
-    if (!match) throw new Error(`AI missing JSON array; finish_reason=${data.choices?.[0]?.finish_reason}; length=${text.length}`);
+    if (!match) throw new Error(`AI missing JSON ${shape}; finish_reason=${data.choices?.[0]?.finish_reason}; length=${text.length}`);
     const result = JSON.parse(match[0]);
     if (shape === "array" && (!Array.isArray(result) || !result.length || result.length > 100 || result.some(w => !w || typeof w.word !== 'string' || !w.word.trim() || w.word.length > 200))) throw new Error('Invalid vocabulary array schema');
     if (shape === 'object' && (!result || Array.isArray(result) || typeof result !== 'object')) throw new Error('Invalid object schema');
