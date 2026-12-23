@@ -4,6 +4,109 @@ import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { RobotHead } from "robot-heads";
 
+function Trend({ history, selected, onSelect }) {
+  const drag = useRef(null);
+  const W = 320, H = 176, L = 24, R = 20, T = 46, B = 24, PW = W - L - R, PH = H - T - B;
+  const times = history.map(item => {
+    const [y, m, d] = item.day.split("-").map(Number);
+    return Date.UTC(y, m - 1, d);
+  });
+  const minT = Math.min(...times), spanT = Math.max(...times) - minT;
+  const pts = history.map((item, i) => ({
+    i,
+    day: item.day,
+    label: `${item.day.slice(8, 10)}/${item.day.slice(5, 7)}`,
+    score: item.result.score,
+    x: spanT ? L + ((times[i] - minT) / spanT) * PW : L + PW / 2,
+    y: T + (1 - Math.max(0, Math.min(10, item.result.score)) / 10) * PH
+  }));
+  const byTime = [...pts].sort((a, b) => a.x - b.x);
+  const line = byTime.reduce((d, p, idx) => {
+    if (!idx) return `M${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+    const prev = byTime[idx - 1], mx = ((prev.x + p.x) / 2).toFixed(1);
+    return `${d} C${mx},${prev.y.toFixed(1)} ${mx},${p.y.toFixed(1)} ${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+  }, "");
+  const area = byTime.length > 1 ? `${line} L${byTime[byTime.length - 1].x.toFixed(1)},${T + PH} L${byTime[0].x.toFixed(1)},${T + PH} Z` : "";
+  const active = pts[Math.max(0, Math.min(pts.length - 1, selected))];
+  const xTicks = [];
+  for (let k = 0; k < byTime.length; k++) {
+    const p = byTime[k], first = k === 0, last = k === byTime.length - 1;
+    if (first || last || (p.x - xTicks[xTicks.length - 1].x >= 40 && byTime[byTime.length - 1].x - p.x >= 40)) xTicks.push(p);
+  }
+  const pickAt = (clientX, el) => {
+    const rect = el.getBoundingClientRect();
+    if (!rect.width) return;
+    const x = ((clientX - rect.left) / rect.width) * W;
+    let best = pts[0];
+    for (const p of pts) if (Math.abs(p.x - x) < Math.abs(best.x - x)) best = p;
+    if (best.i !== selected) onSelect(best.i);
+  };
+  const onPointerDown = e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  };
+  const onPointerMove = e => {
+    const s = drag.current;
+    if (s?.id !== e.pointerId) return;
+    if (!s.scrubbing) {
+      const dx = Math.abs(e.clientX - s.x), dy = Math.abs(e.clientY - s.y);
+      if (dx < 6 || dy > dx) return;
+      s.scrubbing = true;
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
+    pickAt(e.clientX, e.currentTarget);
+  };
+  const onPointerEnd = e => {
+    if (drag.current?.id !== e.pointerId) return;
+    if (e.type === "pointerup" && drag.current.scrubbing) pickAt(e.clientX, e.currentTarget);
+    drag.current = null;
+  };
+  const tipLeft = Math.max(21, Math.min(79, (active.x / W) * 100));
+  return <>
+    <style>{`
+      @media (prefers-reduced-motion: no-preference) {
+        @keyframes trend-draw { from { stroke-dashoffset: 1 } to { stroke-dashoffset: 0 } }
+        @keyframes trend-fill { from { opacity: 0 } }
+        .trend-line { animation: trend-draw 500ms ease-out }
+        .trend-area { animation: trend-fill 500ms ease-out }
+      }
+    `}</style>
+    <h3 className="font-semibold">10-day trend</h3>
+    <div role="group" aria-label="Select a day to review" className="mt-3 rounded-2xl border border-slate-700 bg-slate-950 p-2 pt-3">
+      <div className="relative touch-pan-y select-none overflow-hidden" onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}>
+        <svg viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full" aria-hidden="true">
+          <defs>
+            <linearGradient id="daily-trend-mint" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor="#34d399" stopOpacity="0.32" />
+              <stop offset="100%" stopColor="#34d399" stopOpacity="0" />
+            </linearGradient>
+          </defs>
+          {[0, 5, 10].map(v => {
+            const y = T + (1 - v / 10) * PH;
+            return <g key={v}>
+              <line x1={L} y1={y} x2={W - R} y2={y} stroke={v ? "#334155" : "#475569"} strokeDasharray={v ? "3 3" : undefined} strokeWidth="1" />
+              <text x={L - 6} y={y} textAnchor="end" dominantBaseline="middle" fill="#94a3b8" fontSize="12">{v}</text>
+            </g>;
+          })}
+          {area && <path d={area} fill="url(#daily-trend-mint)" className="trend-area" />}
+          {byTime.length > 1 && <path d={line} fill="none" stroke="#34d399" strokeWidth="2.2" strokeLinecap="round" pathLength="1" strokeDasharray="1" className="trend-line" />}
+          {pts.map(p => <circle key={p.day} cx={p.x} cy={p.y} r="3" fill="#10b981" />)}
+          {xTicks.map(p => <text key={p.day} x={p.x} y={H - 6} textAnchor="middle" fill="#94a3b8" fontSize="12">{p.label}</text>)}
+        </svg>
+        <div aria-hidden="true" className="pointer-events-none absolute border-l border-dashed border-emerald-400/50 transition-[left] duration-200 ease-out motion-reduce:transition-none" style={{ left: `${(active.x / W) * 100}%`, top: `${(T / H) * 100}%`, height: `${(PH / H) * 100}%` }} />
+        <div aria-hidden="true" className="pointer-events-none absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-emerald-300 ring-4 ring-emerald-400/30 transition-[left,top] duration-200 ease-out motion-reduce:transition-none" style={{ left: `${(active.x / W) * 100}%`, top: `${(active.y / H) * 100}%` }} />
+        <div aria-hidden="true" className={`pointer-events-none absolute whitespace-nowrap rounded-md border border-emerald-500/40 bg-slate-900/95 px-1.5 py-0.5 text-[11px] font-medium text-emerald-200 shadow transition-[left,top] duration-200 ease-out motion-reduce:transition-none -translate-x-1/2 top-0`} style={{ left: `${tipLeft}%` }}>{active.label} · {active.score}/10</div>
+        {byTime.map((p, i) => {
+          const left = i ? (byTime[i-1].x + p.x) / 2 : 0;
+          const right = i + 1 < byTime.length ? (p.x + byTime[i+1].x) / 2 : W;
+          return <button key={p.day} type="button" aria-pressed={p.i === selected} aria-label={`${p.day}: ${p.score} of 10`} onClick={() => onSelect(p.i)} className="absolute inset-y-0 rounded focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-400" style={{left: `${100*left/W}%`, width: `${100*(right-left)/W}%`}} />;
+        })}
+      </div>
+    </div>
+    <p className="mt-1 text-xs text-slate-400">Tap or drag across the chart to review a day.</p>
+  </>;
+}
+
 function wordFrame(el) {
   const rect = el?.getBoundingClientRect();
   if (!rect?.width || !rect.height) return;
@@ -43,7 +146,7 @@ export default function DailyTest({ open, onClose, targetLang }) {
   const dialog = useRef(null), opener = useRef(null), closeTimer = useRef(null), request = useRef(null);
   const [attempt, setAttempt] = useState(null), [history, setHistory] = useState(null), [offDay, setOffDay] = useState(false), [selected, setSelected] = useState(null);
   const scroller = useRef(null);
-  const wordBank = useRef(null), flight = useRef(null);
+  const wordBank = useRef(null), flight = useRef(null), reviewScroll = useRef(0);
   const [current, setCurrent] = useState(0), [panel, setPanel] = useState(null);
   const [bankTarget, setBankTarget] = useState(null);
   const [answers, setAnswers] = useState({}), [missing, setMissing] = useState([]), [error, setError] = useState("");
@@ -218,9 +321,9 @@ export default function DailyTest({ open, onClose, targetLang }) {
       </> : null}
       {!loading && !error && history && (attempt?.result || offDay) && <><section className="mt-6 border-t border-slate-700 pt-4 sm:hidden" aria-label="Mobile test review">
         {panel?.view === "question" && mobileAttempt && mobileQuestion ? <div>
-          <button type="button" onClick={() => setPanel({ view: "summary" })} className="min-h-11 rounded-lg px-3 text-emerald-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400">‹ Back to summary</button>
-          <button type="button" hidden={!mobileWrong.length} aria-pressed={panel.wrongOnly} onClick={() => setPanel(p => ({ ...p, wrongOnly: !p.wrongOnly, question: !p.wrongOnly ? (mobileWrong.includes(p.question) ? p.question : mobileWrong[0]) : p.question }))} className="ml-2 min-h-11 rounded-lg px-3 text-sm text-slate-300 underline">{panel.wrongOnly ? "Show all questions" : "Wrong only"}</button>
-          <article className="mt-3 rounded-2xl border border-slate-700 bg-slate-950 p-4">
+          <button type="button" onClick={() => { setPanel({ view: "summary" }); requestAnimationFrame(() => { if (dialog.current) dialog.current.scrollTop = reviewScroll.current; }); }} className="min-h-11 rounded-lg px-3 text-emerald-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400">‹ Back to summary</button>
+          <button type="button" hidden={!mobileWrong.length} aria-pressed={panel.wrongOnly} onClick={() => setPanel(p => { const next = !p.wrongOnly ? (mobileWrong.includes(p.question) ? p.question : mobileWrong[0]) : p.question; return { ...p, backwards: next < p.question, wrongOnly: !p.wrongOnly, question: next }; })} className="ml-2 min-h-11 rounded-lg px-3 text-sm text-slate-300 underline">{panel.wrongOnly ? "Show all questions" : "Wrong only"}</button>
+          <article key={`${mobileReview}-${panel.question}`} className={`mt-3 rounded-2xl border border-slate-700 bg-slate-950 p-4 ${reduced ? "" : panel.backwards ? "review-prev" : "review-next"}`}>
             <p className="text-xs text-slate-400">Question {(panel.question ?? 0) + 1} of {mobileAttempt.quiz.length}</p>
             <p className="mt-1 text-xs text-slate-400">{mobileQuestion.type || mobileQuestion.kind || "Question"}</p>
             {mobileQuestion.prompt.length > 220 ? <details key={`${mobileReview}-${panel.question}-prompt`} className="mt-2"><summary className="min-h-11 cursor-pointer py-2 text-sm font-medium">Show full question</summary><p className="mt-2 break-words text-lg">{mobileQuestion.prompt}</p></details> : <h3 className="mt-2 break-words text-lg font-semibold">{mobileQuestion.prompt}</h3>}
@@ -231,35 +334,26 @@ export default function DailyTest({ open, onClose, targetLang }) {
             {mobileQuestion.explanation && <details key={`${mobileReview}-${panel.question}`} className="mt-4 rounded-xl border border-slate-700 p-3"><summary className="min-h-11 cursor-pointer py-2 text-sm font-medium">Show explanation</summary><p className="break-words text-sm text-slate-300">{mobileQuestion.explanation}</p></details>}
           </article>
           <div className="sticky bottom-0 mt-4 flex gap-3 border-t border-slate-700 bg-slate-900 p-3 pb-[calc(.75rem+env(safe-area-inset-bottom))]">
-            <button type="button" disabled={panel.wrongOnly ? mobileWrong.indexOf(panel.question) <= 0 : panel.question <= 0} onClick={() => setPanel(p => ({ ...p, question: p.wrongOnly ? mobileWrong[mobileWrong.indexOf(p.question) - 1] : p.question - 1 }))} className="min-h-12 flex-1 rounded-xl border border-slate-600 disabled:opacity-40">‹ Previous</button>
-            <button type="button" disabled={panel.wrongOnly ? mobileWrong.indexOf(panel.question) >= mobileWrong.length - 1 : panel.question >= mobileAttempt.quiz.length - 1} onClick={() => setPanel(p => ({ ...p, question: p.wrongOnly ? mobileWrong[mobileWrong.indexOf(p.question) + 1] : p.question + 1 }))} className="min-h-12 flex-1 rounded-xl bg-emerald-700 font-semibold disabled:opacity-40">Next ›</button>
+            <button type="button" disabled={panel.wrongOnly ? mobileWrong.indexOf(panel.question) <= 0 : panel.question <= 0} onClick={() => setPanel(p => ({ ...p, backwards: true, question: p.wrongOnly ? mobileWrong[mobileWrong.indexOf(p.question) - 1] : p.question - 1 }))} className="min-h-12 flex-1 rounded-xl border border-slate-600 transition-colors duration-300 motion-reduce:transition-none disabled:opacity-40">‹ Previous</button>
+            <button type="button" disabled={panel.wrongOnly ? mobileWrong.indexOf(panel.question) >= mobileWrong.length - 1 : panel.question >= mobileAttempt.quiz.length - 1} onClick={() => setPanel(p => ({ ...p, backwards: false, question: p.wrongOnly ? mobileWrong[mobileWrong.indexOf(p.question) + 1] : p.question + 1 }))} className="min-h-12 flex-1 rounded-xl bg-emerald-700 font-semibold transition-colors duration-300 motion-reduce:transition-none disabled:opacity-40">Next ›</button>
           </div>
-        </div> : <div>
-          {history.length > 0 && <>
-            <h3 className="font-semibold">10-day trend</h3>
-            <div role="group" aria-label="Select a day to review" className="relative mt-3 flex rounded-2xl border border-slate-700 bg-slate-950 py-3">
-              {history.length > 1 && <svg viewBox={`0 0 ${history.length * 2} 64`} className="pointer-events-none absolute inset-x-0 top-3 h-16 w-full" preserveAspectRatio="none" aria-hidden="true">
-                <polyline fill="none" stroke="#34d399" strokeWidth="2" vectorEffect="non-scaling-stroke" points={history.map((item, i) => `${2 * i + 1},${56 - item.result.score * 4.8}`).join(" ")} />
-              </svg>}
-              {history.map((item, i) => {
-                const chosen = i === mobileReview;
-                return <button key={item.day} type="button" aria-pressed={chosen} aria-label={`${item.day}: ${item.result.score} of 10`} onClick={() => setSelected(i)} className="relative flex min-w-0 flex-1 flex-col items-center rounded-lg pb-1 text-xs text-slate-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400 aria-pressed:bg-emerald-500/15 aria-pressed:text-emerald-200">
-                  <span className="relative h-16 w-full" aria-hidden="true">
-                    <span className={`absolute left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ${chosen ? "h-3 w-3 bg-emerald-300 ring-4 ring-emerald-400/30" : "h-2 w-2 bg-emerald-500"}`} style={{ top: `${(56 - item.result.score * 4.8) / 64 * 100}%` }} />
-                  </span>
-                  <span className="font-bold text-emerald-300">{item.result.score}</span>
-                  <span className="mt-1">{item.day.slice(-2)}</span>
-                </button>;
-              })}
-            </div>
-            <p className="mt-1 text-xs text-slate-400">Tap a day to review your answers.</p>
-          </>}
-          {mobileAttempt ? <><div className="mt-3 rounded-2xl border border-slate-700 bg-slate-950 p-4"><p className="text-xs text-slate-400">{mobileAttempt.day}</p><p className="mt-1 text-3xl font-bold text-emerald-300">{mobileResult.score}<span className="text-lg text-slate-400">/10</span></p><div role="img" aria-label={`${mobileResult.score} of ${mobileAttempt.quiz.length} correct`} className="mt-3 flex h-3 overflow-hidden rounded-full bg-slate-700">{mobileCorrect.map((ok, i) => <span key={i} className={`h-full flex-1 ${ok ? "bg-emerald-400" : "bg-rose-400"}`} />)}</div><p className="mt-2 text-xs text-slate-400">{mobileCorrect.filter(Boolean).length} correct · {mobileWrong.length} incorrect</p></div>
-            {mobileWrong.length > 0 && <button type="button" onClick={() => setPanel({ view: "question", question: mobileWrong[0], wrongOnly: true })} className="mt-4 min-h-12 w-full rounded-xl bg-emerald-700 px-4 font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-300">Wrong answers ({mobileWrong.length})</button>}
-            <h4 className="mt-5 font-semibold">Answer grid</h4><div className="mt-2 grid grid-cols-5 gap-2">{mobileAttempt.quiz.map((q, i) => <button key={i} type="button" onClick={() => setPanel({ view: "question", question: i, wrongOnly: false })} aria-label={`Question ${i + 1}, ${mobileCorrect[i] ? "correct" : "incorrect"}`} className={`min-h-12 rounded-xl border font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-300 ${mobileCorrect[i] ? "border-emerald-600 bg-emerald-950 text-emerald-200" : "border-rose-700 bg-rose-950 text-rose-200"}`}>{mobileCorrect[i] ? "✓" : "×"} {i + 1}<span className="sr-only"> {mobileCorrect[i] ? "correct" : "incorrect"}</span></button>)}</div>
+        </div> : <div key="summary" className={!reduced && panel?.view === "summary" ? "review-prev" : ""}>
+          {history.length > 0 && <Trend history={history} selected={mobileReview} onSelect={setSelected} />}
+          {mobileAttempt ? <><div className="mt-3 rounded-2xl border border-slate-700 bg-slate-950 p-4 transition-colors duration-300 motion-reduce:transition-none"><p className="text-xs text-slate-400">{mobileAttempt.day}</p><p key={mobileAttempt.day} className={`mt-1 text-3xl font-bold text-emerald-300 transition-colors duration-300 motion-reduce:transition-none ${reduced ? "" : "review-fade"}`}>{mobileResult.score}<span className="text-lg text-slate-400">/10</span></p><div role="img" aria-label={`${mobileResult.score} of ${mobileAttempt.quiz.length} correct`} className="mt-3 flex h-3 overflow-hidden rounded-full bg-slate-700">{mobileCorrect.map((ok, i) => <span key={i} className={`h-full flex-1 transition-colors duration-300 motion-reduce:transition-none ${ok ? "bg-emerald-400" : "bg-rose-400"}`} />)}</div><p className="mt-2 text-xs text-slate-400">{mobileCorrect.filter(Boolean).length} correct · {mobileWrong.length} incorrect</p></div>
+            {mobileWrong.length > 0 && <button type="button" onClick={() => { reviewScroll.current = dialog.current?.scrollTop ?? 0; setPanel({ view: "question", question: mobileWrong[0], wrongOnly: true }); }} className="mt-4 min-h-12 w-full rounded-xl bg-emerald-700 px-4 font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-300">Wrong answers ({mobileWrong.length})</button>}
+            <h4 className="mt-5 font-semibold">Answer grid</h4><div className="mt-2 grid grid-cols-5 gap-2">{mobileAttempt.quiz.map((q, i) => <button key={i} type="button" onClick={() => { reviewScroll.current = dialog.current?.scrollTop ?? 0; setPanel({ view: "question", question: i, wrongOnly: false }); }} aria-label={`Question ${i + 1}, ${mobileCorrect[i] ? "correct" : "incorrect"}`} className={`min-h-12 rounded-xl border font-semibold transition-colors duration-300 motion-reduce:transition-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-300 ${mobileCorrect[i] ? "border-emerald-600 bg-emerald-950 text-emerald-200" : "border-rose-700 bg-rose-950 text-rose-200"}`}>{mobileCorrect[i] ? "✓" : "×"} {i + 1}<span className="sr-only"> {mobileCorrect[i] ? "correct" : "incorrect"}</span></button>)}</div>
             {mobileWrong.length === 0 && <p className="mt-3 text-sm text-emerald-300">No wrong answers. Perfect score.</p>}
           </> : <p className="mt-3 text-sm text-slate-300">No completed attempts to review.</p>}
         </div>}
+        <style jsx>{`
+          .review-next { animation: review-next 270ms ease-out both; }
+          .review-prev { animation: review-prev 270ms ease-out both; }
+          .review-fade { animation: review-fade 270ms ease-out both; }
+          @keyframes review-next { from { opacity:0; transform:translateX(16px); } to { opacity:1; transform:translateX(0); } }
+          @keyframes review-prev { from { opacity:0; transform:translateX(-16px); } to { opacity:1; transform:translateX(0); } }
+          @keyframes review-fade { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:translateY(0); } }
+          @media (prefers-reduced-motion: reduce) { .review-next, .review-prev, .review-fade { animation:none; } }
+        `}</style>
       </section><section className="mt-6 hidden border-t border-slate-700 pt-4 sm:block"><h3 className="font-semibold">Performance trends (last 10 exams)</h3><p className="text-xs text-slate-400">Only the last 10 Vietnam-calendar days are kept.</p>{history.length ? <><div className="mt-3 rounded-xl bg-slate-950 p-3 sm:p-4">
         <div className="flex flex-wrap justify-between gap-x-3 text-xs text-slate-300"><span>Score</span>{delta !== null && <span className={delta > 0 ? "text-emerald-300" : "text-slate-300"}>{delta > 0 ? "+" : ""}{delta} points from first test</span>}</div>
         <svg role="img" aria-label="Recent test score chart" viewBox={`0 0 ${chartWidth} 140`} className="mx-auto mt-2 block h-auto max-h-52 w-full">
