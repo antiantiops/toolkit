@@ -235,8 +235,25 @@ export default function DailyTest({ open, onClose, targetLang }) {
             <button type="button" disabled={panel.wrongOnly ? mobileWrong.indexOf(panel.question) >= mobileWrong.length - 1 : panel.question >= mobileAttempt.quiz.length - 1} onClick={() => setPanel(p => ({ ...p, question: p.wrongOnly ? mobileWrong[mobileWrong.indexOf(p.question) + 1] : p.question + 1 }))} className="min-h-12 flex-1 rounded-xl bg-emerald-700 font-semibold disabled:opacity-40">Next ›</button>
           </div>
         </div> : <div>
-          <h3 className="font-semibold">Test review</h3>
-          {history.length > 1 && <label className="mt-3 block text-sm text-slate-300">Attempt<select value={mobileReview} onChange={e => { setSelected(Number(e.target.value)); setPanel({ view: "summary" }); }} className="mt-2 min-h-12 w-full rounded-xl border border-slate-600 bg-slate-950 px-3 text-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400">{history.map((item, i) => <option key={item.day} value={i}>{item.day} · {item.result.score}/10</option>)}</select></label>}
+          {history.length > 0 && <>
+            <h3 className="font-semibold">10-day trend</h3>
+            <div role="group" aria-label="Select a day to review" className="relative mt-3 flex rounded-2xl border border-slate-700 bg-slate-950 py-3">
+              {history.length > 1 && <svg viewBox={`0 0 ${history.length * 2} 64`} className="pointer-events-none absolute inset-x-0 top-3 h-16 w-full" preserveAspectRatio="none" aria-hidden="true">
+                <polyline fill="none" stroke="#34d399" strokeWidth="2" vectorEffect="non-scaling-stroke" points={history.map((item, i) => `${2 * i + 1},${56 - item.result.score * 4.8}`).join(" ")} />
+              </svg>}
+              {history.map((item, i) => {
+                const chosen = i === mobileReview;
+                return <button key={item.day} type="button" aria-pressed={chosen} aria-label={`${item.day}: ${item.result.score} of 10`} onClick={() => setSelected(i)} className="relative flex min-w-0 flex-1 flex-col items-center rounded-lg pb-1 text-xs text-slate-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400 aria-pressed:bg-emerald-500/15 aria-pressed:text-emerald-200">
+                  <span className="relative h-16 w-full" aria-hidden="true">
+                    <span className={`absolute left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full ${chosen ? "h-3 w-3 bg-emerald-300 ring-4 ring-emerald-400/30" : "h-2 w-2 bg-emerald-500"}`} style={{ top: `${(56 - item.result.score * 4.8) / 64 * 100}%` }} />
+                  </span>
+                  <span className="font-bold text-emerald-300">{item.result.score}</span>
+                  <span className="mt-1">{item.day.slice(-2)}</span>
+                </button>;
+              })}
+            </div>
+            <p className="mt-1 text-xs text-slate-400">Tap a day to review your answers.</p>
+          </>}
           {mobileAttempt ? <><div className="mt-3 rounded-2xl border border-slate-700 bg-slate-950 p-4"><p className="text-xs text-slate-400">{mobileAttempt.day}</p><p className="mt-1 text-3xl font-bold text-emerald-300">{mobileResult.score}<span className="text-lg text-slate-400">/10</span></p><div role="img" aria-label={`${mobileResult.score} of ${mobileAttempt.quiz.length} correct`} className="mt-3 flex h-3 overflow-hidden rounded-full bg-slate-700">{mobileCorrect.map((ok, i) => <span key={i} className={`h-full flex-1 ${ok ? "bg-emerald-400" : "bg-rose-400"}`} />)}</div><p className="mt-2 text-xs text-slate-400">{mobileCorrect.filter(Boolean).length} correct · {mobileWrong.length} incorrect</p></div>
             {mobileWrong.length > 0 && <button type="button" onClick={() => setPanel({ view: "question", question: mobileWrong[0], wrongOnly: true })} className="mt-4 min-h-12 w-full rounded-xl bg-emerald-700 px-4 font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-300">Wrong answers ({mobileWrong.length})</button>}
             <h4 className="mt-5 font-semibold">Answer grid</h4><div className="mt-2 grid grid-cols-5 gap-2">{mobileAttempt.quiz.map((q, i) => <button key={i} type="button" onClick={() => setPanel({ view: "question", question: i, wrongOnly: false })} aria-label={`Question ${i + 1}, ${mobileCorrect[i] ? "correct" : "incorrect"}`} className={`min-h-12 rounded-xl border font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-300 ${mobileCorrect[i] ? "border-emerald-600 bg-emerald-950 text-emerald-200" : "border-rose-700 bg-rose-950 text-rose-200"}`}>{mobileCorrect[i] ? "✓" : "×"} {i + 1}<span className="sr-only"> {mobileCorrect[i] ? "correct" : "incorrect"}</span></button>)}</div>
