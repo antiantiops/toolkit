@@ -37,7 +37,7 @@ export async function requestChat(payload,onStatus){
       continue;
     }
     if(resumingLostImage&&response.status===404){sessionStorage.removeItem(key);throw Error('Ảnh không còn trong phiên này. Hãy đính kèm ảnh và gửi lại. Mã chat: '+normalizedPayload.requestId);}
-    if([401,403,404,410].includes(response.status))sessionStorage.removeItem(key);
+    if([400,401,403,404,410,413].includes(response.status))sessionStorage.removeItem(key);
     if([502,503,504].includes(response.status)){
       onStatus?.('Máy chủ tạm gián đoạn. Đang nối lại…');
       await new Promise(r=>setTimeout(r,3000));

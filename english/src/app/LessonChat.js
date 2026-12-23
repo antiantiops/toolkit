@@ -34,7 +34,7 @@ export default function LessonChat({ context }) {
   const photoInput = useRef(null);
   const cameraInput = useRef(null);
   const photoRead = useRef(0);
-  const choosePhoto = e => {
+  const choosePhoto = async e => {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
@@ -43,10 +43,37 @@ export default function LessonChat({ context }) {
       setError(t('Chỉ nhận ảnh JPEG, PNG hoặc WebP tối đa 4 MiB.'));
       return;
     }
+    let photoFile = file;
+    if (file.type === 'image/jpeg') {
+      try {
+        const tail = new Uint8Array(await file.slice(-2).arrayBuffer());
+        if (photoRead.current !== readId) return;
+        if (tail[0] !== 0xff || tail[1] !== 0xd9) {
+          const bitmap = await createImageBitmap(file);
+          try {
+            const scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+            const canvas = document.createElement('canvas');
+            canvas.width = Math.round(bitmap.width * scale);
+            canvas.height = Math.round(bitmap.height * scale);
+            canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+            photoFile = await new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('JPEG encode failed')), 'image/jpeg', 0.88));
+          } finally {
+            bitmap.close();
+          }
+        }
+      } catch {
+        if (photoRead.current === readId) setError(t('Không đọc được ảnh. Thử lại.'));
+        return;
+      }
+    }
+    if (photoFile.size > 4 * 1024 * 1024) {
+      if (photoRead.current === readId) setError(t('Chỉ nhận ảnh JPEG, PNG hoặc WebP tối đa 4 MiB.'));
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => { if (photoRead.current === readId) { setPhoto({ name: file.name, data: reader.result }); setError(""); } };
     reader.onerror = () => { if (photoRead.current === readId) setError(t('Không đọc được ảnh. Thử lại.')); };
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(photoFile);
   };
   const [chatStatus,setChatStatus]=useState(()=>t('AI đang trả lời…'));
   const [busy, setBusy] = useState(false);
