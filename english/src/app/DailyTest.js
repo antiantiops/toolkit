@@ -271,6 +271,111 @@ export default function DailyTest({ open, onClose, targetLang }) {
   }) || [];
   const mobileWrong = mobileCorrect.flatMap((correct, i) => correct ? [] : [i]);
   const mobileQuestion = mobileAttempt?.quiz[panel?.question ?? 0];
+  const mobileOrder = panel?.wrongOnly ? mobileWrong : mobileAttempt?.quiz.map((_, i) => i) || [];
+  const mobilePos = mobileOrder.indexOf(panel?.question ?? 0);
+  const mobilePrev = mobilePos > 0 ? mobileOrder[mobilePos - 1] : null;
+  const mobileNext = mobilePos >= 0 && mobilePos < mobileOrder.length - 1 ? mobileOrder[mobilePos + 1] : null;
+  const deckRef = useRef(null);
+  const swipeRef = useRef(null);
+  const deckTimer = useRef(null);
+  const [deck, setDeck] = useState({ x: 0, dir: 0, phase: "idle" });
+  const clearDeckTimers = () => clearTimeout(deckTimer.current);
+  const scheduleDeck = (fn, ms) => { deckTimer.current = setTimeout(fn, ms); };
+  const resetDeck = () => { clearDeckTimers(); swipeRef.current = null; setDeck({ x: 0, dir: 0, phase: "idle" }); };
+  const goDeck = dir => {
+    const target = dir === 1 ? mobileNext : mobilePrev;
+    if (target === null || deck.phase === "throw") return;
+    clearDeckTimers();
+    swipeRef.current = null;
+    if (reduced) {
+      setDeck({ x: 0, dir: 0, phase: "idle" });
+      setPanel(p => ({ ...p, question: target }));
+      return;
+    }
+    const w = deckRef.current?.offsetWidth || 320;
+    setDeck({ x: -dir * (w + 48), dir, phase: "throw" });
+    scheduleDeck(() => {
+      setDeck({ x: 0, dir: 0, phase: "idle" });
+      setPanel(p => ({ ...p, question: target }));
+    }, 260);
+  };
+  const handleDeckDown = e => {
+    if (!e.isPrimary || e.button !== 0) return;
+    if (deck.phase === "throw") return;
+    swipeRef.current = { id: e.pointerId, x0: e.clientX, y0: e.clientY, lx: e.clientX, lt: performance.now(), vx: 0, axis: null, w: deckRef.current?.offsetWidth || 320 };
+  };
+  const handleDeckMove = e => {
+    const g = swipeRef.current;
+    if (!g || g.id !== e.pointerId) return;
+    const dx = e.clientX - g.x0;
+    const dy = e.clientY - g.y0;
+    if (!g.axis) {
+      if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      if (Math.abs(dy) > Math.abs(dx)) { g.axis = "y"; return; }
+      g.axis = "x";
+      clearDeckTimers();
+      try { e.currentTarget.setPointerCapture?.(e.pointerId); } catch {}
+    }
+    if (g.axis !== "x") return;
+    const now = performance.now();
+    g.vx = (e.clientX - g.lx) / Math.max(now - g.lt, 1);
+    g.lx = e.clientX;
+    g.lt = now;
+    const dir = dx < 0 ? 1 : dx > 0 ? -1 : 0;
+    const canMove = (dir === 1 && mobileNext !== null) || (dir === -1 && mobilePrev !== null);
+    setDeck({ x: canMove ? dx : dx * 0.22, dir: canMove ? dir : 0, phase: "drag" });
+  };
+  const handleDeckUp = e => {
+    const g = swipeRef.current;
+    if (!g || g.id !== e.pointerId) return;
+    swipeRef.current = null;
+    try { e.currentTarget.releasePointerCapture?.(e.pointerId); } catch {}
+    if (g.axis !== "x") return;
+    const dx = e.clientX - g.x0;
+    const dir = dx < 0 ? 1 : dx > 0 ? -1 : 0;
+    const canMove = (dir === 1 && mobileNext !== null) || (dir === -1 && mobilePrev !== null);
+    const fast = Math.abs(dx) >= 28 && performance.now() - g.lt < 85 && Math.abs(g.vx) > 0.55 && Math.sign(g.vx) === Math.sign(dx);
+    if (e.type !== "pointercancel" && canMove && (Math.abs(dx) > g.w * 0.28 || fast)) {
+      goDeck(dir);
+      return;
+    }
+    clearDeckTimers();
+    if (reduced) { setDeck({ x: 0, dir: 0, phase: "idle" }); return; }
+    setDeck(d => ({ ...d, x: 0, phase: "snap" }));
+    scheduleDeck(() => setDeck({ x: 0, dir: 0, phase: "idle" }), 260);
+  };
+  useEffect(() => {
+    if (!open || panel?.view !== "question" || !mobileQuestion || reduced) {
+      resetDeck();
+      return;
+    }
+    const dir = mobileNext !== null ? 1 : mobilePrev !== null ? -1 : 0;
+    if (!dir) return;
+    scheduleDeck(() => {
+      setDeck({ x: -dir * 21, dir, phase: "hint" });
+      scheduleDeck(() => {
+        setDeck({ x: 0, dir, phase: "snap" });
+        scheduleDeck(() => setDeck({ x: 0, dir: 0, phase: "idle" }), 260);
+      }, 280);
+    }, 160);
+    return clearDeckTimers;
+  }, [open, panel?.view, Boolean(mobileQuestion), reduced]);
+  const deckProgress = deck.phase === "throw" ? 1 : Math.min(1, Math.abs(deck.x) / 240);
+  const deckUnder = deck.dir === 1 ? mobileNext : deck.dir === -1 ? mobilePrev : null;
+  const deckTransition = reduced || deck.phase === "drag" || deck.phase === "idle" ? "none" : deck.phase === "snap" ? "transform 260ms cubic-bezier(.22,1.4,.44,1), box-shadow 260ms ease, opacity 260ms ease" : "transform 260ms cubic-bezier(.22,1,.36,1), box-shadow 260ms ease, opacity 260ms ease";
+  const renderCard = index => {
+    const q = mobileAttempt.quiz[index];
+    return <article key={`${mobileReview}-${index}`} className="rounded-2xl border border-slate-700 bg-slate-950 p-4">
+      <p className="text-xs text-slate-400">Question {index + 1} of {mobileAttempt.quiz.length}</p>
+      <p className="mt-1 text-xs text-slate-400">{q.type || q.kind || "Question"}</p>
+      {q.prompt.length > 220 ? <details key={`${mobileReview}-${index}-prompt`} className="mt-2"><summary className="min-h-11 cursor-pointer py-2 text-sm font-medium">Show full question</summary><p className="mt-2 break-words text-lg">{q.prompt}</p></details> : <h3 className="mt-2 break-words text-lg font-semibold">{q.prompt}</h3>}
+      {q.directions && <p className="mt-2 text-sm text-slate-300">{q.directions}</p>}
+      <p className="mt-4 font-semibold text-sm">{mobileCorrect[index] ? <span className="text-emerald-300">✓ Correct</span> : <span className="text-rose-300">× Incorrect</span>}</p>
+      <p className="mt-2 break-words text-sm"><span className="text-slate-400">Your answer: </span><span className={mobileCorrect[index] ? "text-emerald-300" : "text-rose-300"}>{reviewAnswer(mobileAttempt, q, mobileResult.answers[index]) ?? "Not answered"}</span></p>
+      {!mobileCorrect[index] && <p className="mt-2 break-words text-sm"><span className="text-slate-400">Correct answer: </span><span className="text-emerald-300">{reviewAnswer(mobileAttempt, q, q.answer) ?? "Not available"}</span></p>}
+      {q.explanation && <details key={`${mobileReview}-${index}`} className="mt-4 rounded-xl border border-slate-700 p-3"><summary className="min-h-11 cursor-pointer py-2 text-sm font-medium">Show explanation</summary><p className="break-words text-sm text-slate-300">{q.explanation}</p></details>}
+    </article>;
+  };
   return <dialog ref={dialog} onClose={handleClose} onCancel={handleCancel} onAnimationEnd={handleAnimationEnd} aria-label="Daily Test" className={`ai-study-dialog mx-auto w-[calc(100%-1.5rem)] max-w-2xl max-h-[90dvh] rounded-2xl border border-slate-700 bg-slate-900 p-0 text-slate-100 shadow-2xl backdrop:bg-slate-950/75 ${active ? "max-sm:m-0 max-sm:h-[100dvh] max-sm:max-h-[100dvh] max-sm:w-full max-sm:max-w-none max-sm:overflow-hidden max-sm:rounded-none max-sm:border-0" : ""}`}>
     <div className={`relative p-4 sm:p-6 ${active ? "max-sm:flex max-sm:h-full max-sm:flex-col max-sm:p-0" : ""}`}>
       <header className={`mb-5 flex items-start justify-between gap-3 ${active ? "max-sm:hidden" : ""}`}><div><h2 id={active ? "daily-test-desktop-title" : "daily-test-title"} className="text-xl font-bold">Daily Test</h2>{!attempt?.result && <><p className="mt-1 text-sm text-slate-300">10 questions. One point per question.</p><p className="text-xs text-slate-400">A test is available every day on the Vietnam calendar.</p></>}</div><button type="button" onClick={close} data-daily-close aria-label="Close test" className="rounded-lg px-3 py-2 text-slate-300 hover:bg-slate-800">Close</button></header>
@@ -321,21 +426,15 @@ export default function DailyTest({ open, onClose, targetLang }) {
       </> : null}
       {!loading && !error && history && (attempt?.result || offDay) && <><section className="mt-6 border-t border-slate-700 pt-4 sm:hidden" aria-label="Mobile test review">
         {panel?.view === "question" && mobileAttempt && mobileQuestion ? <div>
-          <button type="button" onClick={() => { setPanel({ view: "summary" }); requestAnimationFrame(() => { if (dialog.current) dialog.current.scrollTop = reviewScroll.current; }); }} className="min-h-11 rounded-lg px-3 text-emerald-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400">‹ Back to summary</button>
-          <button type="button" hidden={!mobileWrong.length} aria-pressed={panel.wrongOnly} onClick={() => setPanel(p => { const next = !p.wrongOnly ? (mobileWrong.includes(p.question) ? p.question : mobileWrong[0]) : p.question; return { ...p, backwards: next < p.question, wrongOnly: !p.wrongOnly, question: next }; })} className="ml-2 min-h-11 rounded-lg px-3 text-sm text-slate-300 underline">{panel.wrongOnly ? "Show all questions" : "Wrong only"}</button>
-          <article key={`${mobileReview}-${panel.question}`} className={`mt-3 rounded-2xl border border-slate-700 bg-slate-950 p-4 ${reduced ? "" : panel.backwards ? "review-prev" : "review-next"}`}>
-            <p className="text-xs text-slate-400">Question {(panel.question ?? 0) + 1} of {mobileAttempt.quiz.length}</p>
-            <p className="mt-1 text-xs text-slate-400">{mobileQuestion.type || mobileQuestion.kind || "Question"}</p>
-            {mobileQuestion.prompt.length > 220 ? <details key={`${mobileReview}-${panel.question}-prompt`} className="mt-2"><summary className="min-h-11 cursor-pointer py-2 text-sm font-medium">Show full question</summary><p className="mt-2 break-words text-lg">{mobileQuestion.prompt}</p></details> : <h3 className="mt-2 break-words text-lg font-semibold">{mobileQuestion.prompt}</h3>}
-            {mobileQuestion.directions && <p className="mt-2 text-sm text-slate-300">{mobileQuestion.directions}</p>}
-            <p className="mt-4 font-semibold text-sm">{mobileCorrect[panel.question] ? <span className="text-emerald-300">✓ Correct</span> : <span className="text-rose-300">× Incorrect</span>}</p>
-            <p className="mt-2 break-words text-sm"><span className="text-slate-400">Your answer: </span><span className={mobileCorrect[panel.question] ? "text-emerald-300" : "text-rose-300"}>{reviewAnswer(mobileAttempt, mobileQuestion, mobileResult.answers[panel.question]) ?? "Not answered"}</span></p>
-            {!mobileCorrect[panel.question] && <p className="mt-2 break-words text-sm"><span className="text-slate-400">Correct answer: </span><span className="text-emerald-300">{reviewAnswer(mobileAttempt, mobileQuestion, mobileQuestion.answer) ?? "Not available"}</span></p>}
-            {mobileQuestion.explanation && <details key={`${mobileReview}-${panel.question}`} className="mt-4 rounded-xl border border-slate-700 p-3"><summary className="min-h-11 cursor-pointer py-2 text-sm font-medium">Show explanation</summary><p className="break-words text-sm text-slate-300">{mobileQuestion.explanation}</p></details>}
-          </article>
+          <button type="button" onClick={() => { resetDeck(); setPanel({ view: "summary" }); requestAnimationFrame(() => { if (dialog.current) dialog.current.scrollTop = reviewScroll.current; }); }} className="min-h-11 rounded-lg px-3 text-emerald-300 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400">‹ Back to summary</button>
+          <button type="button" hidden={!mobileWrong.length} aria-pressed={panel.wrongOnly} onClick={() => { resetDeck(); setPanel(p => { const next = !p.wrongOnly ? (mobileWrong.includes(p.question) ? p.question : mobileWrong[0]) : p.question; return { ...p, wrongOnly: !p.wrongOnly, question: next }; }); }} className="ml-2 min-h-11 rounded-lg px-3 text-sm text-slate-300 underline">{panel.wrongOnly ? "Show all questions" : "Wrong only"}</button>
+          <div ref={deckRef} className="relative mt-3 -mx-3 px-3 overflow-x-clip">
+            {deckUnder !== null && <div aria-hidden="true" inert className="pointer-events-none absolute inset-y-0 inset-x-3 overflow-hidden rounded-2xl" style={{ transform: `scale(${(0.97 + deckProgress * 0.03).toFixed(4)})`, opacity: (0.65 + deckProgress * 0.35).toFixed(3), transition: deckTransition }}>{renderCard(deckUnder)}</div>}
+            <div onPointerDown={handleDeckDown} onPointerMove={handleDeckMove} onPointerUp={handleDeckUp} onPointerCancel={handleDeckUp} className="relative z-10 rounded-2xl" style={{ touchAction: "pan-y pinch-zoom", transformOrigin: "50% 85%", transform: deck.x ? `translate3d(${deck.x}px, 0, 0) rotate(${(deck.phase === "hint" ? 0 : Math.max(-11, Math.min(11, deck.x / 29))).toFixed(2)}deg)` : undefined, boxShadow: deckProgress > 0 ? `0 ${Math.round(8 + deckProgress * 16)}px ${Math.round(20 + deckProgress * 24)}px rgba(2, 6, 23, ${(0.3 + deckProgress * 0.35).toFixed(2)})` : undefined, transition: deckTransition }}>{renderCard(panel.question ?? 0)}</div>
+          </div>
           <div className="sticky bottom-0 mt-4 flex gap-3 border-t border-slate-700 bg-slate-900 p-3 pb-[calc(.75rem+env(safe-area-inset-bottom))]">
-            <button type="button" disabled={panel.wrongOnly ? mobileWrong.indexOf(panel.question) <= 0 : panel.question <= 0} onClick={() => setPanel(p => ({ ...p, backwards: true, question: p.wrongOnly ? mobileWrong[mobileWrong.indexOf(p.question) - 1] : p.question - 1 }))} className="min-h-12 flex-1 rounded-xl border border-slate-600 transition-colors duration-300 motion-reduce:transition-none disabled:opacity-40">‹ Previous</button>
-            <button type="button" disabled={panel.wrongOnly ? mobileWrong.indexOf(panel.question) >= mobileWrong.length - 1 : panel.question >= mobileAttempt.quiz.length - 1} onClick={() => setPanel(p => ({ ...p, backwards: false, question: p.wrongOnly ? mobileWrong[mobileWrong.indexOf(p.question) + 1] : p.question + 1 }))} className="min-h-12 flex-1 rounded-xl bg-emerald-700 font-semibold transition-colors duration-300 motion-reduce:transition-none disabled:opacity-40">Next ›</button>
+            <button type="button" disabled={mobilePrev === null || deck.phase === "throw"} onClick={() => goDeck(-1)} className="min-h-12 flex-1 rounded-xl border border-slate-600 transition-colors duration-300 motion-reduce:transition-none disabled:opacity-40">‹ Previous</button>
+            <button type="button" disabled={mobileNext === null || deck.phase === "throw"} onClick={() => goDeck(1)} className="min-h-12 flex-1 rounded-xl bg-emerald-700 font-semibold transition-colors duration-300 motion-reduce:transition-none disabled:opacity-40">Next ›</button>
           </div>
         </div> : <div key="summary" className={!reduced && panel?.view === "summary" ? "review-prev" : ""}>
           {history.length > 0 && <Trend history={history} selected={mobileReview} onSelect={setSelected} />}
@@ -346,13 +445,11 @@ export default function DailyTest({ open, onClose, targetLang }) {
           </> : <p className="mt-3 text-sm text-slate-300">No completed attempts to review.</p>}
         </div>}
         <style jsx>{`
-          .review-next { animation: review-next 270ms ease-out both; }
           .review-prev { animation: review-prev 270ms ease-out both; }
           .review-fade { animation: review-fade 270ms ease-out both; }
-          @keyframes review-next { from { opacity:0; transform:translateX(16px); } to { opacity:1; transform:translateX(0); } }
           @keyframes review-prev { from { opacity:0; transform:translateX(-16px); } to { opacity:1; transform:translateX(0); } }
           @keyframes review-fade { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:translateY(0); } }
-          @media (prefers-reduced-motion: reduce) { .review-next, .review-prev, .review-fade { animation:none; } }
+          @media (prefers-reduced-motion: reduce) { .review-prev, .review-fade { animation:none; } }
         `}</style>
       </section><section className="mt-6 hidden border-t border-slate-700 pt-4 sm:block"><h3 className="font-semibold">Performance trends (last 10 exams)</h3><p className="text-xs text-slate-400">Only the last 10 Vietnam-calendar days are kept.</p>{history.length ? <><div className="mt-3 rounded-xl bg-slate-950 p-3 sm:p-4">
         <div className="flex flex-wrap justify-between gap-x-3 text-xs text-slate-300"><span>Score</span>{delta !== null && <span className={delta > 0 ? "text-emerald-300" : "text-slate-300"}>{delta > 0 ? "+" : ""}{delta} points from first test</span>}</div>
